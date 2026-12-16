@@ -93,7 +93,7 @@ function readPrompt(text: string, base: Prefs): Prefs {
   const cost = q.match(/(?:₹|inr\s*|rs\.?\s*|under\s+|budget(?:\s+of)?\s+)(\d[\d,]*)/)
   const aliases = [/caf[eé]|coffee|food|brew/, /art|mural|culture|heritage|museum/, /nature|peace|relax|calm|park|green/, /photo|camera|sunset|lake/, /hidden|book|quiet|surprise/, /shop|market/, /adventure|active/]
   const interests = categories.filter((_,i) => aliases[i].test(q)).map(c => c.name)
-  const mode = /cycl|bik(e|ing)/.test(q) ? 'Cycling' : /drive|driving|car\b/.test(q) ? 'Driving' : /bus|metro|public transport/.test(q) ? 'Public Transport' : /walk/.test(q) ? 'Walking' : base.mode
+  const mode = /cycl|bik(e|ing)/.test(q) ? 'Cycling' : /drive|driving|car\b/.test(q) ? 'Driving' : /walk/.test(q) ? 'Walking' : base.mode
   const start = /current location|near me|from here/.test(q) ? starts[1] : base.start
   const maxKm = q.match(/(\d+(?:\.\d+)?)\s*km/)
   return { ...base, note: text, duration: minutes ? Math.max(10, +minutes[1]) : hour ? Math.round((nums[hour[1]] ?? +hour[1]) * 60) : /quick/.test(q) ? 60 : base.duration, budget: /free|no spend/.test(q) ? 0 : cost ? Number(cost[1].replaceAll(',', '')) : base.budget, interests: interests.length ? interests : base.interests, mood: /peace|calm|relax|slow/.test(q) ? 'Slow & calm' : /spontan|surprise/.test(q) ? 'Surprise me' : base.mood, mode, start, distance: maxKm ? +maxKm[1] : base.distance, group: /group|friends|four people/.test(q) ? 'Group' : /solo|alone/.test(q) ? 'Solo' : base.group }
@@ -241,10 +241,10 @@ export default function App() {
         }
         const available = new Set(result.places.map(p => p.id))
         const sharedIds = shared?.ids.filter(id => available.has(id)) || []
-        const storedIds = trail.ids.filter(id => available.has(id))
+        const storedIds = storedTrail.ids.filter(id => available.has(id))
         const recommended = compose(profile.prefs, origin).ids
         const ids = sharedIds.length ? sharedIds : storedIds.length ? storedIds : recommended
-        const nextTrail = { ...trail, name: sharedIds.length ? shared?.name || trail.name : storedIds.length ? trail.name : "Nearby discoveries", ids }
+        const nextTrail = { ...storedTrail, name: sharedIds.length ? shared?.name || storedTrail.name : storedIds.length ? storedTrail.name : "Nearby discoveries", ids }
         storeTrail(nextTrail)
         setSession(s => ({ ...s, visited: s.visited.filter(id => available.has(id)), skipped: s.skipped.filter(id => available.has(id)), photos: s.photos.filter(id => available.has(id)) }))
         // Saved places, saved trails, and historical visits are retained across search areas.
@@ -323,6 +323,7 @@ export default function App() {
   function startGeneration(prefs: Prefs) {
     if (placesLoading) { notify("Nearby places are still loading. Try again when the search finishes."); return }
     if (placesError || livePlaces.length === 0) { notify("No live nearby places are available yet. Refresh the place search or change your location."); return }
+    if (prefs.mode === "Public Transport") { notify("Public-transport routing is not connected yet. Choose walking, cycling or driving."); return }
     const next = compose(prefs, origin)
     if (!next.ids.length) { notify("No live places fit those limits. Try more time, a wider distance, or a higher budget."); return }
     setGeneration(next)
@@ -340,6 +341,14 @@ export default function App() {
     }, 2480)
     return () => { window.clearInterval(interval); window.clearTimeout(done) }
   }, [view, generation])
+  useEffect(() => {
+    if (profile.prefs.mode === "Public Transport") {
+      const prefs = { ...profile.prefs, mode: "Walking" }
+      setProfile(prev => ({ ...prev, prefs }))
+      setDraft(prev => ({ ...prev, mode: "Walking" }))
+    }
+  }, [profile.prefs.mode])
+
   useEffect(() => { if (chat) { chatField.current?.focus() } }, [chat])
   useEffect(() => { chatLog.current?.scrollTo({ top: chatLog.current.scrollHeight }) }, [messages, chat])
 
@@ -387,6 +396,8 @@ export default function App() {
 
     if (!livePlaces.length) {
       response = { text: "Nearby places have not loaded yet. Refresh the search or allow location access, then ask again." }
+    } else if (/bus|metro|public transport/.test(lower)) {
+      response = { text: "Live public-transport routing is not connected yet. WAYPOINT currently supports walking, cycling and driving routes." }
     } else if (/replac|cheaper|closed|less time|shorten|lower.*budget|remix/.test(lower)) {
       const index = /second|stop 2/.test(lower) ? 1 : /third|stop 3/.test(lower) ? 2 : Math.max(0, trail.ids.findIndex(id => !session.visited.includes(id)))
       const id = trail.ids[index]
@@ -553,7 +564,7 @@ export default function App() {
           <aside className={`${panel} space-y-4 p-5`}>
             <h2 className={title}>Route options</h2><div className="flex flex-wrap gap-2">{[false,true].map(s => <button key={String(s)} aria-pressed={scenic === s} onClick={() => setScenic(s)} className={`${secondary} ${scenic === s ? 'border-brand! bg-wash!' : ''}`}>{s ? 'Scenic detour' : 'Direct route'}</button>)}</div>
             <p className="text-muted">{stats.distance.toFixed(1)} km · {time(stats.travel)} estimated travel · {trail.prefs.mode}</p>{routeLoading && <p className="text-sm text-muted">Calculating road route…</p>}{routeError && <p role="status" className="text-sm text-muted">{routeError}</p>}{matchingRoute && <p className="text-sm text-muted">Road-route data from {matchingRoute.provider}.</p>}
-            {trail.ids.length ? <ol className="space-y-2">{trail.ids.map((id,i) => <li key={id}><button className={`${secondary} w-full justify-start text-left ${selected === id ? 'border-brand! bg-wash!' : ''}`} aria-pressed={selected === id} onClick={() => mapList ? setDetail(id) : setSelected(id)}><span className="grid size-6 shrink-0 place-items-center rounded-full bg-brand text-xs text-white">{i+1}</span><span className="flex-1">{place(id).name}</span><span className="text-sm text-muted">{stats.legs[i].toFixed(1)} km</span></button></li>)}</ol> : <p className="text-muted">Add stops to your trail to see a route.</p>}
+            {trail.ids.length ? <ol className="space-y-2">{trail.ids.map((id,i) => { const p = livePlaces.find(item => item.id === id); if (!p) return null; return <li key={id}><button className={`${secondary} w-full justify-start text-left ${selected === id ? 'border-brand! bg-wash!' : ''}`} aria-pressed={selected === id} onClick={() => mapList ? setDetail(id) : setSelected(id)}><span className="grid size-6 shrink-0 place-items-center rounded-full bg-brand text-xs text-white">{i+1}</span><span className="flex-1">{p.name}</span><span className="text-sm text-muted">{(stats.legs[i] || 0).toFixed(1)} km</span></button></li> })}</ol> : <p className="text-muted">Add stops to your trail to see a route.</p>}
           </aside>
         </div>
       </>}
@@ -588,7 +599,7 @@ export default function App() {
 
       {view === 'profile' && <>
         {sectionHead('PROFILE & PREFERENCES', 'Make WAYPOINT yours.', 'Update your defaults for future trails. Profile settings are stored only in this browser; no account is connected.')}
-        <div className="grid gap-5 lg:grid-cols-2"><section className={`${panel} space-y-4 p-5`}><div className="flex items-center gap-3"><span className="grid size-14 place-items-center rounded-full bg-wash font-bold text-brand">{profileInitials}</span><h2 className={title}>Your profile</h2></div><label className="grid gap-2 font-semibold">Display name<input className={input} maxLength={50} value={profile.name} onChange={e => setProfile({ ...profile,name:e.target.value })}/></label><label className="grid gap-2 font-semibold">Default budget per person<select className={input} value={profile.prefs.budget} onChange={e => setProfile({ ...profile,prefs:{ ...profile.prefs,budget:+e.target.value } })}>{[0,300,500,1000].map(v => <option key={v} value={v}>{money(v)}</option>)}</select></label><label className="grid gap-2 font-semibold">Preferred travel mode<select className={input} value={profile.prefs.mode} onChange={e => setProfile({ ...profile,prefs:{ ...profile.prefs,mode:e.target.value } })}>{['Walking','Cycling','Driving','Public Transport'].map(v => <option key={v}>{v}</option>)}</select></label></section>
+        <div className="grid gap-5 lg:grid-cols-2"><section className={`${panel} space-y-4 p-5`}><div className="flex items-center gap-3"><span className="grid size-14 place-items-center rounded-full bg-wash font-bold text-brand">{profileInitials}</span><h2 className={title}>Your profile</h2></div><label className="grid gap-2 font-semibold">Display name<input className={input} maxLength={50} value={profile.name} onChange={e => setProfile({ ...profile,name:e.target.value })}/></label><label className="grid gap-2 font-semibold">Default budget per person<select className={input} value={profile.prefs.budget} onChange={e => setProfile({ ...profile,prefs:{ ...profile.prefs,budget:+e.target.value } })}>{[0,300,500,1000].map(v => <option key={v} value={v}>{money(v)}</option>)}</select></label><label className="grid gap-2 font-semibold">Preferred travel mode<select className={input} value={profile.prefs.mode} onChange={e => setProfile({ ...profile,prefs:{ ...profile.prefs,mode:e.target.value } })}>{['Walking','Cycling','Driving'].map(v => <option key={v}>{v}</option>)}</select></label></section>
         <section className={`${panel} space-y-3 p-5`}><h2 className={title}>Experience settings</h2>{([{ key:'reminders', name:'Discovery reminders', description:'Show a reminder in the app; no push notifications are sent.' },{ key:'sharing',name:'Include name in shared trail text',description:'Your name is added to copied text, never to the link.' },{ key:'largeMap',name:'Larger maps',description:'Increase the height of compact map previews.' }] as const).map(setting => <label className="flex min-h-11 items-start gap-3 rounded-xl border border-line p-3" key={setting.key}><input type="checkbox" className="mt-1 size-5 shrink-0 accent-brand" checked={profile[setting.key]} onChange={e => setProfile({ ...profile,[setting.key]:e.target.checked })}/><span><strong className="block">{setting.name}</strong><span className="mt-1 block text-muted">{setting.description}</span></span></label>)}</section></div>
         <Section label="Preferred interests"><div className="flex flex-wrap gap-2">{categories.map(c => <button key={c.name} aria-pressed={profile.prefs.interests.includes(c.name)} className={`${secondary} ${profile.prefs.interests.includes(c.name) ? 'border-brand! bg-wash!' : ''}`} onClick={() => setProfile({ ...profile,prefs:toggleInterest(profile.prefs,c.name) })}><Icon name={c.icon} size={17}/>{c.name}</button>)}</div></Section>
         <Section label="Saved trails">{savedTrails.length ? trailCards(savedTrails) : <p className="text-muted">No saved trails yet.</p>}</Section>
@@ -624,7 +635,7 @@ export default function App() {
       </div>
       <p className="mt-4 text-xs leading-5 text-muted">Selected coordinates are sent to OpenStreetMap, Open-Meteo and the routing service to request places, weather and routes. Device location is requested only after you press the button.</p>
     </Modal>}
-    {modal === 'share' && <Modal title="Share your trail" onClose={() => setModal(null)}><p className="mb-3 text-muted">Share a link to this demo itinerary. Only the trail name and stop list are in the link.</p><label className="grid gap-2 font-semibold">Trail link<input className={input} readOnly value={shareLink} onFocus={e => e.currentTarget.select()}/></label><button className={`${primary} mt-4`} onClick={async () => { try { await navigator.clipboard.writeText(profile.sharing ? `${profile.name} shared ${trail.name}: ${shareLink}` : shareLink); setModal(null); notify('Trail link copied.') } catch { notify('Could not copy automatically. Select the link and copy it manually.') } }}>Copy link</button></Modal>}
+    {modal === 'share' && <Modal title="Share your trail" onClose={() => setModal(null)}><p className="mb-3 text-muted">Share a link to this nearby-place itinerary. Only the trail name and stop IDs are in the link.</p><label className="grid gap-2 font-semibold">Trail link<input className={input} readOnly value={shareLink} onFocus={e => e.currentTarget.select()}/></label><button className={`${primary} mt-4`} onClick={async () => { try { await navigator.clipboard.writeText(profile.sharing ? `${profile.name} shared ${trail.name}: ${shareLink}` : shareLink); setModal(null); notify('Trail link copied.') } catch { notify('Could not copy automatically. Select the link and copy it manually.') } }}>Copy link</button></Modal>}
     {modal === 'end' && <Modal title="End this exploration?" onClose={() => setModal(null)}><p className="mb-4 leading-6 text-muted">Any visited stops and challenge photos will be added to your Journal. Unvisited stops remain on your trail.</p><div className="flex flex-wrap gap-2"><button className={secondary} onClick={() => setModal(null)}>Keep exploring</button><button className={primary} onClick={finish}>End exploration</button></div></Modal>}
     {skipDialog !== null && <Modal title="Skip this stop?" onClose={() => setSkipDialog(null)}><p className="mb-4 leading-6 text-muted">Remove {livePlaces.find(p => p.id === skipDialog)?.name || "this stop"} from the active route? Your remaining distance, travel time and estimated spend will recalculate. You can undo this change afterwards.</p><div className="flex flex-wrap gap-2"><button className={primary} onClick={confirmSkip}>Confirm skip</button><button className={secondary} onClick={() => setSkipDialog(null)}>Cancel</button></div></Modal>}
     {modal === 'remix' && (() => {
