@@ -48,8 +48,10 @@ function routeStats(ids: number[], prefs: Prefs, scenic = false, start: GeoPoint
   const speed = ({ Walking: 4.5, Cycling: 11, Driving: 21 } as Record<string, number>)[prefs.mode] || 4.5
   const travel = Math.ceil(distance / speed * 60)
   const fees = selected.map(p => p.cost)
-  const cost = selected.length > 0 && fees.every((fee): fee is number => fee !== null) ? fees.reduce((sum, fee) => sum + fee, 0) : null
-  return { legs, distance, travel, duration: travel + selected.reduce((sum,p) => sum + p.duration, 0), cost }
+  const listedCost = fees.reduce<number>((sum, fee) => sum + (fee ?? 0), 0)
+  const hasUnlistedFee = selected.some(p => p.cost === null)
+  const cost = selected.length > 0 && !hasUnlistedFee ? listedCost : null
+  return { legs, distance, travel, duration: travel + selected.reduce((sum,p) => sum + p.duration, 0), cost, listedCost }
 }
 
 function compose(prefs: Prefs, origin: GeoPoint = DEFAULT_ORIGIN): Trail {
@@ -71,7 +73,7 @@ function compose(prefs: Prefs, origin: GeoPoint = DEFAULT_ORIGIN): Trail {
       const nextIds = [...selected, candidate.id]
       const stats = routeStats(nextIds, prefs, false, origin)
       if (stats.distance > prefs.distance || stats.duration > prefs.duration) continue
-      if (stats.cost !== null && stats.cost > prefs.budget) continue
+      if (stats.listedCost > prefs.budget) continue
       const categoryMatch = prefs.interests.some(cat => matchesCategory(candidate,cat)) ? 4 : 0
       const moodMatch = moodCat && matchesCategory(candidate,moodCat) ? 2 : 0
       const variety = new Set(nextIds.map(id => place(id).category)).size
