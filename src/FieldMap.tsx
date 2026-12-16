@@ -36,12 +36,13 @@ const colRoads = Array.from({length: 23}, (_,i) => {
   return `M${x+10} -20 ${x+j} 89 ${x-12+j} 133 ${x+20} 213 ${x+17-j} 290 ${x-11} 377 ${x+4} 450 ${x+23-j} 512 ${x+22} 615 ${x+48-j} 700 ${x+56} 830`
 })
 
-export default function FieldMap({ ids, selected, select, className = '', loading = false, active = false }: { ids: number[]; selected?: number; select?: (id: number) => void; className?: string; loading?: boolean; active?: boolean }) {
+export default function FieldMap({ ids, selected, select, className = '', loading = false, active = false, start }: { ids: number[]; selected?: number; select?: (id: number) => void; className?: string; loading?: boolean; active?: boolean; start?: [number, number] }) {
   const token = useId()
   const [zoom, setZoom] = useState(1)
   const pts = ids.map(id => mapPoints[id])
   const segments = pts.map(([x,y],i) => {
     const a = x*6, b = y*8
+    if (!i && start) return `M${start[0]*6} ${start[1]*8} L${(start[0]*6+a)/2} ${start[1]*8-15} L${a-15} ${b+8} L${a} ${b}`
     if (!i) return `M${a-130} ${b+57} L${a-103} ${b+57} ${a-77} ${b+22} ${a-20} ${b+10} ${a} ${b}`
     const [prevX, prevY] = pts[i-1]
     return `L${(prevX*6+a)/2} ${prevY*8-15} L${a-15} ${b+8} L${a} ${b}`
@@ -67,7 +68,7 @@ export default function FieldMap({ ids, selected, select, className = '', loadin
         {ids.length > 0 && <g className={loading ? 'animate-[field-route_1.7s_ease-in-out_both]' : ''} strokeDasharray={loading ? '1' : undefined} fill="none" strokeLinejoin="round" strokeLinecap="round"><path d={segments} pathLength="1" strokeWidth="10" className="stroke-map-road"/><path d={segments} pathLength="1" strokeWidth="5" className="stroke-field-route"/></g>}
       </svg>
       {ids.map((id,i) => <button key={id} type="button" aria-label={`Stop ${i+1}: ${place(id).name}`} aria-pressed={selected === id} disabled={!select} onClick={() => select?.(id)} className={`absolute grid size-12 -translate-1/2 place-items-center rounded-full ${loading ? 'opacity-0' : ''}`} style={{left:`${mapPoints[id][0]}%`,top:`${mapPoints[id][1]}%`}}><span className={`grid size-8 place-items-center rounded-full border-2 border-field-surface text-base leading-none font-bold text-field-surface outline outline-field-route ${selected === id ? 'bg-field-action outline-field-action' : 'bg-field-route'}`}>{i+1}</span></button>)}
-      {active && pts[0] && <span className="absolute grid size-5 -translate-1/2 place-items-center rounded-full border-2 border-field-surface bg-field-action ring-2 ring-field-action" style={{left:`${pts[0][0]-8}%`,top:`${pts[0][1]+3}%`}} aria-label="Sample location"/>}
+      {active && pts[0] && <span className="pointer-events-none absolute grid size-5 -translate-1/2 place-items-center rounded-full border-2 border-field-surface bg-field-action ring-2 ring-field-action" style={{left:`${start?.[0] ?? pts[0][0]-8}%`,top:`${start?.[1] ?? pts[0][1]+3}%`}} aria-label="Sample location"/>}
     </div>
     <div className="pointer-events-none absolute top-4 left-4 grid size-12 place-content-center rounded-full border border-field-border bg-field-surface text-center text-field-route"><span className="text-sm leading-4 font-bold">N</span><svg aria-hidden="true" width="18" height="16" viewBox="0 0 18 16"><path d="M9 1 15 14 9 11 3 14Z" fill="currentColor"/></svg></div>
     {!loading && <div className="absolute right-4 bottom-5 flex flex-col gap-2">{[{label:'Zoom in',icon:'plus', action:() => setZoom(z => Math.min(1.75,z+.25)), disabled:zoom >= 1.75},{label:'Zoom out',icon:'minus',action:() => setZoom(z => Math.max(1,z-.25)),disabled:zoom <= 1}].map(b => <button key={b.label} className="grid size-12 place-items-center rounded-lg border border-field-border bg-field-surface text-field-ink hover:bg-field-paper disabled:text-field-muted" aria-label={b.label} title={b.label} disabled={b.disabled} onClick={b.action}><Icon name={b.icon}/></button>)}</div>}

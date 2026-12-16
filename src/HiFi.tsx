@@ -6,6 +6,8 @@ type Screen = 'discover' | 'plan' | 'build' | 'trail' | 'place' | 'live' | 'comp
 type Plan = { duration: number; budget: number; interests: string[]; mode: string }
 type Walk = { name: string; ids: number[]; mode: string }
 type Journal = { date: string; walk: Walk; visited: number[]; mins: number; total: number }
+type JournalOperation = { date: string; action: 'save' | 'undo'; status: 'pending' | 'failed' }
+const journalKey = 'waypoint-field-journal'
 const featured: Walk = { name: 'The Green & Bean Loop', ids: [1,2,3], mode: 'Walking' }
 const initialPlan: Plan = { duration: 120, budget: 500, interests: [], mode: 'Walking' }
 const headings = ['How much time do you have?', 'What’s your budget?', 'What would you like to see?', 'How will you get around?']
@@ -67,8 +69,13 @@ function compose(plan: Plan): Walk {
   score([])
   return { ids:best, name:best.includes(1)&&best.includes(2) ? featured.name : best.includes(3)||best.includes(6) ? 'The Creative Quarter' : 'A Slow Bengaluru Morning', mode:plan.mode }
 }
+function readJournal(): Journal[] {
+  const data: unknown = JSON.parse(localStorage.getItem(journalKey) ?? '[]')
+  if (!Array.isArray(data) || data.some(entry => !entry || typeof entry.date !== 'string' || !entry.walk || typeof entry.walk.name !== 'string' || !Array.isArray(entry.visited))) throw new Error('Invalid journal data')
+  return data
+}
 function getSaved(): Journal[] {
-  try { return JSON.parse(localStorage.getItem('waypoint-field-journal') || '[]') } catch { return [] }
+  try { return readJournal() } catch { return [] }
 }
 const palette = [
   ['Paper', '#F6F1E7'],['Surface','#FFFDF8'],['Ink','#1F2A24'],['Secondary text','#56605A'],['Actions','#A8432A'],['Routes','#2F5D46'],['Highlight','#D99A2B'],['Divider','#DDD3C0'],['Input border','#857C6B'],['Error','#9B1C31'],['Map land','#EFE8D8'],['Map park','#CBD8B5'],['Map water','#B7CFD0'],['Map roads','#FFFDF8'],
@@ -81,6 +88,7 @@ export default function HiFi() {
   const [phase,setPhase] = useState(0)
   const [walk,setWalk] = useState<Walk>(featured)
   const [pending,setPending] = useState<Walk>(featured)
+  const [trailBack,setTrailBack] = useState<'discover' | 'plan'>('discover')
   const [selected,setSelected] = useState<number>()
   const [placeId,setPlaceId] = useState(1)
   const [placeBack,setPlaceBack] = useState<Screen>('discover')
@@ -90,13 +98,18 @@ export default function HiFi() {
   const [filter,setFilter] = useState('All places')
   const [locationName,setLocationName] = useState('Bengaluru')
   const [denied,setDenied] = useState(false)
-  const [dialog,setDialog] = useState<'location' | 'closed' | 'end' | null>(null)
+  const [dialog,setDialog] = useState<'location' | 'closed' | 'remix' | 'skip' | 'end' | null>(null)
   const [closedId,setClosedId] = useState(5)
   const [visited,setVisited] = useState<number[]>([])
   const [skipped,setSkipped] = useState<number[]>([])
+  const [skipUndo,setSkipUndo] = useState<number | null>(null)
   const [inProgress,setInProgress] = useState(false)
   const [result,setResult] = useState<Journal | null>(null)
+  const [completeBack,setCompleteBack] = useState<'trail' | 'journal'>('trail')
   const [saved,setSaved] = useState(getSaved)
+  const [journalOp,setJournalOp] = useState<JournalOperation | null>(null)
+  const [undoable,setUndoable] = useState<string[]>([])
+  const journalBusy = useRef(false)
   const [toast,setToast] = useState('')
   const viewRef = useRef<HTMLElement>(null)
   const timer = useRef<number | undefined>(undefined)
@@ -112,8 +125,14 @@ export default function HiFi() {
   const filtered = places.filter(item => (filter === 'All places' || matchesCategory(item,filter)) && `${item.name} ${item.area} ${item.category} ${item.desc}`.toLowerCase().includes(query.trim().toLowerCase()))
   const preview = filtered.slice(0,4)
   const featuredStats = estimate(featured.ids,featured.mode)
-  const replacement = [6,3,1,4,2].find(id => !walk.ids.includes(id)) || 6
+  const remixIndex = walk.ids.indexOf(closedId)
+  const remixFrom = remixIndex > 0 ? walk.ids[remixIndex-1] : 0
+  const replacement = places.filter(item => item.id !== 5 && !walk.ids.includes(item.id)).sort((a,b) => leg(remixFrom,a.id)-leg(remixFrom,b.id))[0]
+  const nextIds = replacement ? (remixIndex < 0 ? [...walk.ids,replacement.id] : walk.ids.map(id => id === closedId ? replacement.id : id)) : walk.ids
+  const remixStats = estimate(nextIds,walk.mode)
   const activeNav = screen === 'place' ? placeBack : screen === 'build' ? 'plan' : screen === 'live' || screen === 'complete' ? 'trail' : screen
+  const resultSaved = !!result && saved.some(entry => entry.date === result.date)
+  const resultOp = journalOp?.date === result?.date ? journalOp : null
 
   function notify(text: string) {
     window.clearTimeout(timer.current); setToast(text)
@@ -126,38 +145,68 @@ export default function HiFi() {
   function openPlace(id: number, back: Screen = screen) {
     setPlaceId(id); setPlaceBack(back); go('place')
   }
-  function openTrail(t: Walk) { setWalk(t); setExpanded(true); setWhy([]); setVisited([]); setSkipped([]); setInProgress(false); go('trail') }
+  function openTrail(t: Walk, from: 'discover' | 'plan' = 'discover') { setTrailBack(from); setWalk(t); setExpanded(true); setWhy([]); setVisited([]); setSkipped([]); setSkipUndo(null); setInProgress(false); go('trail') }
   function toPlan() { setPlan(initialPlan); setStep(0); go('plan') }
   function build() { setPending(compose(plan)); setPhase(0); go('build') }
   useEffect(() => {
     if (screen !== 'build') return
     const first = window.setTimeout(() => setPhase(1),600)
     const second = window.setTimeout(() => setPhase(2),1250)
-    const done = window.setTimeout(() => { if (pending.ids.length) openTrail(pending); else { go('plan'); notify('No places fit those limits. Try allowing more time.') } },2050)
+    const done = window.setTimeout(() => { if (pending.ids.length) openTrail(pending,'plan'); else { go('plan'); notify('No places fit those limits. Try allowing more time.') } },2050)
     return () => { [first,second,done].forEach(id => window.clearTimeout(id)) }
   }, [screen,pending])
   function finish(ids = visited) {
     const summary = estimate(ids,walk.mode)
     setResult({ date:new Date().toISOString(),walk,visited:ids,mins:summary.mins,total:summary.total })
-    setInProgress(false); setDialog(null); go('complete')
+    setCompleteBack('trail'); setInProgress(false); setSkipUndo(null); setDialog(null); go('complete')
   }
-  function progress(skip: boolean) {
+  function completeStop() {
     if (!activeId) return
-    const next = skip ? visited : [...visited,activeId]
-    if (skip) { setSkipped([...skipped,activeId]); notify('Stop skipped. Arrival estimate updated.') }
-    else setVisited(next)
+    const next = [...visited,activeId]
+    setVisited(next); setSkipUndo(null)
     if (routeLeft.length === 1) finish(next)
     else setSelected(undefined)
   }
-  function saveResult() {
-    if (!result || saved.some(x => x.date === result.date)) return
-    const next = [result,...saved]; setSaved(next)
-    try { localStorage.setItem('waypoint-field-journal',JSON.stringify(next)); notify('Walk saved to your journal.') } catch { notify('Walk saved for this session only.') }
+  function confirmSkip() {
+    if (!activeId) return
+    setSkipped([...skipped,activeId]); setSkipUndo(activeId); setSelected(undefined); setDialog(null)
+  }
+  function undoSkip() {
+    if (skipUndo === null) return
+    setSkipped(items => items.filter(id => id !== skipUndo)); setSkipUndo(null); setSelected(undefined)
+    notify('Stop restored. Route and estimates updated.')
+  }
+  async function saveResult(action: JournalOperation['action'] = 'save') {
+    if (!result || journalBusy.current || (action === 'save' ? resultSaved : !undoable.includes(result.date))) return
+    const entry = result
+    journalBusy.current = true
+    setJournalOp({ date:entry.date, action, status:'pending' })
+    await new Promise(resolve => window.setTimeout(resolve,300))
+    try {
+      const stored = readJournal()
+      const alreadySaved = stored.some(item => item.date === entry.date)
+      const next = action === 'undo' ? stored.filter(item => item.date !== entry.date) : alreadySaved ? stored : [entry,...stored]
+      if (action === 'undo' ? alreadySaved : !alreadySaved) localStorage.setItem(journalKey,JSON.stringify(next))
+      setSaved(next)
+      if (action === 'undo') setUndoable(items => items.filter(date => date !== entry.date))
+      else if (!alreadySaved) setUndoable(items => [...items,entry.date])
+      setJournalOp(null)
+      notify(action === 'undo' ? 'Save undone. The journal was restored.' : 'Walk saved to your journal.')
+    } catch {
+      setJournalOp({ date:entry.date, action, status:'failed' })
+    } finally {
+      journalBusy.current = false
+    }
   }
   function addPlace() {
     if (p.id === 5) { setClosedId(p.id); setDialog('closed'); return }
     if (!walk.ids.includes(p.id)) { setWalk({ ...walk,ids:[...walk.ids,p.id] }); notify(`${p.name} added to the trail.`) }
     setExpanded(true); go('trail')
+  }
+  function startExploration() {
+    if (walk.ids.includes(5)) { setClosedId(5); setDialog('closed'); return }
+    if (!inProgress) { setVisited([]); setSkipped([]); setSkipUndo(null); setInProgress(true) }
+    go('live')
   }
   function requestLocation() {
     setDenied(false)
@@ -238,14 +287,15 @@ export default function HiFi() {
         {screen === 'build' && <div className={narrow}><div className={`${border} overflow-hidden`}><FieldMap ids={pending.ids.length ? pending.ids : featured.ids} loading className="h-[300px] border-b border-field-line sm:h-[400px]"/><div className="p-4 sm:p-6">{edition('PLOTTING YOUR WALK')}<h1 className={`${heading} mt-2`}>Building your trail</h1><p className="mt-2 min-h-12 text-field-muted" role="status">{statuses[phase]}<br/><span className="text-sm">Using sample places and routes.</span></p><progress aria-label="Building progress" max={3} value={phase+1} className="my-4 h-2 w-full accent-field-route"/><Button className="w-full" onClick={() => go('plan')}>Cancel</Button></div></div></div>}
 
         {screen === 'trail' && <div className="grid grid-cols-1 gap-0 lg:grid-cols-12 lg:items-start lg:gap-6 lg:px-7 lg:py-7 xl:gap-8 xl:px-8">
-          <div className="lg:hidden"><div className="px-4">{back('discover','Back to Discover')}</div><FieldMap ids={walk.ids} selected={selected} select={id => { setSelected(id); setExpanded(true); setWhy(items => [...new Set([...items,id])]) }} className={`border-y border-field-line transition-[height] duration-250 ${expanded ? 'h-[230px]' : 'h-[410px]'}`}/></div>
+          <div className="lg:hidden"><div className="px-4">{back(trailBack,trailBack === 'plan' ? 'Back to planner' : 'Back to Discover')}</div><FieldMap ids={walk.ids} selected={selected} select={id => { setSelected(id); setExpanded(true); setWhy(items => [...new Set([...items,id])]) }} className={`border-y border-field-line transition-[height] duration-250 ${expanded ? 'h-[230px]' : 'h-[410px]'}`}/></div>
           <section aria-label="Trail itinerary" className={`relative isolate -mt-2 min-w-0 rounded-t-lg border-t border-field-line bg-field-paper px-4 pb-5 lg:col-span-6 lg:m-0 lg:border-0 lg:p-0`}>
             <button type="button" aria-expanded={expanded} onPointerDown={e => { hand.current=e.clientY; e.currentTarget.setPointerCapture(e.pointerId) }} onPointerUp={e => { if (hand.current !== null && Math.abs(e.clientY-hand.current) > 18) { setExpanded(e.clientY < hand.current); hand.current=NaN } }} onClick={() => { if (!Number.isNaN(hand.current)) setExpanded(!expanded); hand.current=null }} className={`mx-auto flex min-h-12 touch-none items-center gap-2 rounded-lg px-3 text-sm font-bold text-field-route lg:hidden ${focus}`}><span className="h-1 w-7 rounded-full bg-field-border" />{expanded ? 'Collapse stops' : 'Expand stops'}</button>
-            <div className="hidden lg:block">{back('discover','Back to Discover')}</div>{edition('YOUR CURIOSITY TRAIL')}<h1 className={`${heading} mt-2 sm:text-[40px] xl:text-[46px]`}>{walk.name}</h1>
-            <p className="mt-1 text-field-muted">{walk.mode} · {walk.ids.length} stops · Bengaluru sample route</p>
+            <div className="hidden lg:block">{back(trailBack,trailBack === 'plan' ? 'Back to planner' : 'Back to Discover')}</div>{edition('YOUR CURIOSITY TRAIL')}<h1 className={`${heading} mt-2 sm:text-[40px] xl:text-[46px]`}>{walk.name}</h1>
+            <p className="mt-1 text-field-muted">{walk.mode} · {walk.ids.length} stops · Bengaluru sample route{inProgress && ` · ${visited.length} visited · ${skipped.length} skipped`}</p>
             <div className="my-4 grid grid-cols-3 divide-x divide-field-line rounded-lg border border-field-line bg-field-surface">{[[time(stats.mins),'Duration'],[`${stats.km.toFixed(1)} km`,'Distance'],[money(stats.total),'Est. spend']].map(([value,name]) => <div key={name} className="px-2 py-2 sm:px-3"><strong className="block font-editorial text-xl">{value}</strong><span className="text-sm text-field-muted">{name}</span></div>)}</div>
             <div className={expanded ? '' : 'hidden lg:block'}><ol className="relative ml-3 border-l-2 border-field-route">{walk.ids.map((id,i) => { const stop = place(id), explain = why.includes(id); return <li key={id} className={`relative mb-3 ml-5 rounded-lg border p-3 ${selected === id ? 'border-field-action bg-field-surface' : 'border-field-line bg-field-surface'}`}><span className="absolute top-3 -left-[35px] grid size-7 place-items-center rounded-full border-2 border-field-paper bg-field-route text-base leading-none font-bold text-field-surface">{i+1}</span><div className={`text-sm font-bold ${id === 5 ? 'text-field-error' : 'text-field-route'}`}>{stats.times[i]} min {walk.mode === 'Walking' ? 'walk' : 'travel'} {i ? 'from last stop' : 'from start'}{id === 5 ? ' · Closed (sample)' : ''}</div><div className="flex items-center gap-2.5"><button className={`min-h-12 flex-1 rounded-lg text-left font-editorial text-xl leading-tight ${focus}`} onClick={() => openPlace(id)}>{stop.name}</button><Photo id={id} className="size-10 shrink-0 rounded-[4px]"/></div><p className="text-sm text-field-muted">{money(stop.cost)} · {stop.hours}</p><button aria-expanded={explain} className={`flex min-h-12 items-center gap-1.5 rounded-lg font-bold text-field-route ${focus}`} onClick={() => setWhy(explain ? why.filter(n => n !== id) : [...why,id])}>Why this stop <Icon name={explain ? 'minus' : 'plus'} size={15}/></button>{explain && <p className="pb-2 text-field-muted">{stop.activity} It adds {stop.category.toLowerCase()} to this short route.</p>}{id === 5 && <Button tone="text" className="-ml-2" onClick={() => { setClosedId(id); setDialog('closed') }}>See replacement <Icon name="arrow" size={16}/></Button>}</li> })}</ol></div>
-            <Button tone="primary" className="mt-2 w-full" icon="navigation" onClick={() => { if (walk.ids.includes(5)) { setClosedId(5); setDialog('closed'); return } if (!inProgress) { setVisited([]); setSkipped([]); setInProgress(true) } go('live') }}>{inProgress ? 'Resume exploration' : 'Start exploration'} <Icon name="arrow" size={17}/></Button>
+            <Button className="mt-2 w-full" icon="shuffle" onClick={() => { setClosedId(activeId ?? walk.ids[0]); setDialog('remix') }}>Remix trail</Button>
+            <Button tone="primary" className="mt-2 w-full" icon="navigation" onClick={startExploration}>{inProgress ? 'Resume exploration' : 'Start exploration'} <Icon name="arrow" size={17}/></Button>
           </section>
           <div className="hidden min-w-0 lg:sticky lg:top-5 lg:col-span-6 lg:block">{mapPanel(true)}</div>
         </div>}
@@ -255,32 +305,39 @@ export default function HiFi() {
           <dl className="my-4 border-t border-field-line">{[['Hours',p.id === 5 ? 'Closed today (sample)' : p.hours],['Estimated spend',money(p.cost)],['From city centre',`${p.km} km`],['Sample rating',`${p.rating}/5 · ${p.reviews} reviews`]].map(([name,value]) => <div className="grid grid-cols-[125px_1fr] gap-2 border-b border-field-line py-2" key={name}><dt className="font-bold">{name}</dt><dd className={p.id === 5 && name === 'Hours' ? 'font-bold text-field-error' : 'text-field-muted'}>{value}</dd></div>)}</dl>
           <h2 className="font-editorial text-xl">Accessibility</h2><p className="mt-1 text-field-muted">{p.access} Please verify locally.</p><h2 className="mt-4 font-editorial text-xl">Field note</h2><p className="mt-1 text-field-muted">{p.activity}</p>
           <Button tone="primary" className="mt-4 w-full" icon={walk.ids.includes(p.id) ? 'arrow' : 'plus'} onClick={addPlace}>{p.id === 5 ? 'Find a replacement' : walk.ids.includes(p.id) ? 'View this stop in your trail' : 'Add to trail'}</Button>
+          {placeBack === 'trail' && walk.ids.includes(p.id) && p.id !== 5 && <Button tone="text" className="mt-1 w-full" icon="navigation" onClick={startExploration}>{inProgress ? 'Resume exploration' : 'Start exploration'}</Button>}
+          {walk.ids.includes(p.id) && !visited.includes(p.id) && !skipped.includes(p.id) && p.id !== 5 && <Button tone="text" className="mt-1 w-full" icon="shuffle" onClick={() => { setClosedId(p.id); setDialog('remix') }}>Compare alternative</Button>}
         </div></article></div>}
 
         {screen === 'live' && <div className={narrow}>{back('trail','Back to trail')}<div className={`${border} mt-2 overflow-hidden`}>
           <div className="p-4 sm:p-6"><div className="flex flex-wrap items-center justify-between gap-2">{edition('LIVE EXPLORATION')}<span className={`${badge} bg-map-park`}>STOP {Math.min(walk.ids.length,visited.length+skipped.length+1)} OF {walk.ids.length}</span></div><h1 className="mt-3 font-editorial text-[32px] leading-[1.05] tracking-[-.04em] sm:text-[44px]">{current ? `Head toward ${current.name}.` : 'Your route is complete.'}</h1><p className="mt-2 text-field-muted">{current ? `Follow the marked route toward ${current.area}. Sample directions, not live navigation.` : 'Record your walk in the journal.'}</p></div>
-          <FieldMap ids={routeLeft} select={setSelected} selected={selected} active className="h-[245px] border-y border-field-line sm:h-[350px]"/>
-          <div className="p-4 sm:p-6"><div className="mb-3 grid grid-cols-2 gap-2"><div><strong className="block font-editorial text-xl">{arrival}</strong><span className="text-sm text-field-muted">Estimated arrival · sample</span></div><div><strong className="block font-editorial text-xl">{(liveStats.legs[0] || 0).toFixed(1)} km</strong><span className="text-sm text-field-muted">To next stop</span></div></div>
+          <FieldMap ids={routeLeft} select={setSelected} selected={selected} active start={coordinates(visited.at(-1) ?? 0)} className="h-[245px] border-y border-field-line sm:h-[350px]"/>
+          <div className="p-4 sm:p-6"><dl className="mb-3 grid grid-cols-2 gap-2">{[[current ? arrival : '—','Estimated arrival · sample'],[`${(liveStats.legs[0] || 0).toFixed(1)} km`,'To next stop'],[time(liveStats.mins),'Estimated time remaining'],[money(liveStats.total),'Estimated spend remaining']].map(([value,name]) => <div key={name} className="flex flex-col"><dt className="order-2 text-sm text-field-muted">{name}</dt><dd className="font-editorial text-xl">{value}</dd></div>)}</dl>
+          {skipUndo !== null && <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 rounded-lg border border-field-line bg-field-paper px-3"><p role="status" className="py-2 text-field-muted">Skipped {place(skipUndo).name}.</p><Button tone="text" onClick={undoSkip}>Undo skip</Button></div>}
           {selected && <p className="mb-2 text-field-route"><strong>Selected:</strong> {place(selected).name}</p>}
-          <div className="sticky bottom-[69px] flex gap-2 bg-field-surface py-2 lg:static"><Button tone="primary" icon="check" className="flex-1" onClick={() => current ? progress(false) : finish()}>{current ? 'Done' : 'Finish'}</Button><Button icon="arrow" className="flex-1" disabled={!current} onClick={() => progress(true)}>Skip</Button></div>
+          <div className="sticky bottom-[69px] flex gap-2 bg-field-surface py-2 lg:static"><Button tone="primary" icon="check" className="flex-1" onClick={() => current ? completeStop() : finish()}>{current ? 'Done' : 'Finish'}</Button><Button icon="arrow" className="flex-1" disabled={!current} onClick={() => setDialog('skip')}>Skip</Button></div>
           <Button tone="text" onClick={() => setDialog('end')}>End exploration</Button></div>
         </div></div>}
 
-        {screen === 'complete' && result && <div className={narrow}>{back('trail','Back to trail')}<article className={`${border} mt-2 p-4 sm:p-6`}>
+        {screen === 'complete' && result && <div className={narrow}>{back(completeBack,completeBack === 'journal' ? 'Back to journal' : 'Back to trail')}<article className={`${border} mt-2 p-4 sm:p-6`}>
           <div className="flex items-start justify-between gap-2">{edition('BENGALURU FIELD JOURNAL')}<span className="inline-grid min-h-[75px] w-[76px] shrink-0 -rotate-6 place-items-center border-2 border-dashed border-field-action px-1 py-2 text-center text-sm leading-none font-bold text-field-action"><Icon name="route" size={22}/> TRAIL STAMP<br/>BLR · 01</span></div>
           <h1 className={heading}>Trail complete.</h1><p className="mt-1 text-field-muted">{result.walk.name} · {new Date(result.date).toLocaleDateString('en-IN',{dateStyle:'medium'})}</p>
           <div className="my-4 grid grid-cols-3 divide-x divide-field-line border-y border-field-line">{[[time(result.mins),'Est. time'],[money(result.total),'Est. spend'],[result.visited.length,'Stops visited']].map(([v,t]) => <div key={t} className="px-2 py-2"><strong className="block font-editorial text-xl">{v}</strong><span className="text-sm text-field-muted">{t}</span></div>)}</div>
           <h2 className="font-editorial text-xl">Postcards from the walk</h2><p className="mb-2 text-sm text-field-muted">Sample photos from the stops you visited.</p>
           {result.visited.length ? <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{result.visited.map(id => <figure key={id} className="rounded-sm border border-field-line bg-field-paper p-1"><Photo id={id} alt={`Sample photograph of ${place(id).name}`} className="h-24 w-full rounded-sm"/><figcaption className="p-1 text-sm">{place(id).name}</figcaption></figure>)}</div> : <p className="text-field-muted">No stops were marked visited.</p>}
-          <Button tone="primary" className="mt-5 w-full" icon="bookmark" disabled={saved.some(x => x.date === result.date)} onClick={saveResult}>{saved.some(x => x.date === result.date) ? 'Saved to journal' : 'Save to journal'}</Button><Button tone="text" className="mt-1 w-full" onClick={() => go('journal')}>Open journal <Icon name="arrow" size={17}/></Button>
+          <div className="mt-5" aria-busy={resultOp?.status === 'pending'}>
+            {resultOp?.status === 'failed' && <p className="mb-2 rounded-lg border border-field-error p-3 text-field-error" role="alert">{resultOp.action === 'undo' ? 'Undo failed. This walk is still saved.' : 'Save failed. Your journal was not changed.'} Check browser storage and retry.</p>}
+            {resultOp?.status === 'pending' ? <Button tone="primary" className="w-full" disabled>{resultOp.action === 'undo' ? 'Undoing save…' : 'Saving…'}</Button> : resultOp?.status === 'failed' ? <Button tone="primary" className="w-full" icon="bookmark" onClick={() => void saveResult(resultOp.action)}>Retry</Button> : <Button tone="primary" className="w-full" icon={resultSaved ? 'check' : 'bookmark'} disabled={resultSaved || journalOp?.status === 'pending'} onClick={() => void saveResult()}>{resultSaved ? 'Saved to journal' : 'Save to journal'}</Button>}
+            {resultSaved && undoable.includes(result.date) && !resultOp && <Button tone="text" className="mt-1 w-full" icon="back" disabled={journalOp?.status === 'pending'} onClick={() => void saveResult('undo')}>Undo save</Button>}
+          </div><Button tone="text" className="mt-1 w-full" onClick={() => go('journal')}>Open journal <Icon name="arrow" size={17}/></Button>
         </article></div>}
 
-        {screen === 'journal' && <div className={narrow}>{edition('THE DISCOVERY JOURNAL')}<h1 className={`${heading} mt-2`}>Field notes</h1><p className="mt-2 text-field-muted">Your saved walks and sample postcards. Entries are kept in this browser.</p>
-          <div className="mt-4 space-y-2">{saved.length ? saved.map(entry => <button key={entry.date} onClick={() => { setResult(entry); go('complete') }} className={`${border} flex min-h-16 w-full items-center gap-3 p-3 text-left hover:bg-map-land ${focus}`}><Icon name="book"/><span className="min-w-0 flex-1"><strong className="block text-base">{entry.walk.name}</strong><span className="text-sm text-field-muted">{new Date(entry.date).toLocaleDateString('en-IN',{dateStyle:'medium'})} · {entry.visited.length} stops</span></span><Icon name="arrow" size={17}/></button>) : <div className={`${border} p-4`}><h2 className="font-editorial text-xl">A fresh page</h2><p className="my-2 text-field-muted">Finish a trail and save it to start your journal.</p><Button tone="primary" onClick={toPlan}>Plan a trail <Icon name="arrow" size={17}/></Button></div>}</div>
+        {screen === 'journal' && <div className={narrow}>{back('discover','Back to Discover')}{edition('THE DISCOVERY JOURNAL')}<h1 className={`${heading} mt-2`}>Field notes</h1><p className="mt-2 text-field-muted">Your saved walks and sample postcards. Entries are kept in this browser.</p>
+          <div className="mt-4 space-y-2">{saved.length ? saved.map(entry => <button key={entry.date} onClick={() => { setResult(entry); setCompleteBack('journal'); go('complete') }} className={`${border} flex min-h-16 w-full items-center gap-3 p-3 text-left hover:bg-map-land ${focus}`}><Icon name="book"/><span className="min-w-0 flex-1"><strong className="block text-base">{entry.walk.name}</strong><span className="text-sm text-field-muted">{new Date(entry.date).toLocaleDateString('en-IN',{dateStyle:'medium'})} · {entry.visited.length} stops</span></span><Icon name="arrow" size={17}/></button>) : <div className={`${border} p-4`}><h2 className="font-editorial text-xl">A fresh page</h2><p className="my-2 text-field-muted">Finish a trail and save it to start your journal.</p><Button tone="primary" onClick={toPlan}>Plan a trail <Icon name="arrow" size={17}/></Button></div>}</div>
         </div>}
 
         {screen === 'guide' && <div className="mx-auto max-w-5xl space-y-6 px-4 py-5 sm:px-8 sm:py-8">
-          {edition('WAYPOINT · HI-FI V2')}<h1 className={heading}>Style guide</h1><p className="text-field-muted">Editorial field-guide tokens and interactive component states for the web prototype.</p>
+          {back('discover','Back to Discover')}{edition('WAYPOINT · HI-FI V2')}<h1 className={heading}>Style guide</h1><p className="text-field-muted">Editorial field-guide tokens and interactive component states for the web prototype.</p>
           <section><h2 className={`${subhead} mb-3`}>Colour tokens</h2><div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{palette.map(([name,value]) => <div key={name} className={`${border} overflow-hidden`}><div className="h-12 border-b border-field-line" style={{background:value}}/><p className="p-2"><strong className="block">{name}</strong><code className="text-sm text-field-muted">{value}</code></p></div>)}</div></section>
           <section className={`${border} space-y-2 p-4`}><h2 className={subhead}>Type hierarchy</h2><p className={heading}>32 · Fraunces SemiBold</p><p className={subhead}>24 · Section heading</p><p className="font-editorial text-xl">20 · Place heading</p><p>16 · Source Sans 3 · Body and controls</p><p className="text-sm text-field-muted">14 · Supporting metadata and map legend</p></section>
           <section className={`${border} space-y-3 p-4`}><h2 className={subhead}>Components and states</h2><p className="text-field-muted">Use a pointer to press controls or Tab to reveal their focus rings. Selected options include a check mark.</p><div className="flex flex-wrap gap-2"><Button tone="primary" onClick={() => notify('Default button pressed.')}>Primary</Button><Button onClick={() => setDialog('location')}>Open dialog</Button><Button disabled>Disabled</Button><Filter active={filter === 'Nature'} onClick={() => setFilter(filter === 'Nature' ? 'All places' : 'Nature')}>Nature</Filter></div><label className="grid gap-1 font-bold">Search input<input className={`${inputClass} ${focus}`} placeholder="Search the sample guide" value={query} onChange={e => setQuery(e.target.value)}/></label><div className="grid grid-cols-2 gap-2"><Tile selected={plan.mode === 'Walking'} onClick={() => setPlan({...plan,mode:'Walking'})}>Walking</Tile><Tile selected={plan.mode === 'Cycling'} onClick={() => setPlan({...plan,mode:'Cycling'})}>Cycling</Tile></div><ul><PlaceRow p={places[0]} open={() => openPlace(1)}/></ul><div className="flex flex-wrap gap-2"><Button onClick={() => go('trail')}>Trail stops & sheet</Button><Button onClick={() => { setDenied(true); setDialog('location') }}>Permission denied</Button><Button onClick={() => { setClosedId(5); setDialog('closed') }}>Closed place</Button><Button onClick={() => { setQuery('no matching place'); setFilter('All places'); go('discover') }}>No results</Button><Button onClick={() => { setPending(featured); setPhase(0); go('build') }}>Loading state</Button></div></section>
@@ -295,7 +352,19 @@ export default function HiFi() {
     {toast && <div className="fixed right-4 bottom-[75px] z-40 max-w-[calc(100%-2rem)] rounded-lg border border-field-route bg-field-route px-4 py-3 font-semibold text-field-surface lg:bottom-4" role="status">{toast}</div>}
 
     {dialog === 'location' && <Modal heading="Set your area" close={() => setDialog(null)}><p className="mb-3 text-field-muted">The demo covers central Bengaluru. You can always choose an area manually.</p>{denied && <div role="alert" className="my-3 rounded-lg border border-field-error bg-field-surface p-3"><strong className="text-field-error">Location permission denied or unavailable</strong><p className="text-field-muted">Choose an area below, or enable location in your browser and try again.</p></div>}<div className="grid gap-2">{['Bengaluru','Cubbon Park','Church Street','Ulsoor'].map(loc => <Button key={loc} className="justify-start" aria-pressed={locationName === loc} icon={locationName === loc ? 'check' : 'pin'} onClick={() => { setLocationName(loc); setDialog(null); if (loc === 'Bengaluru') setQuery(''); else { setFilter('All places'); setQuery(loc === 'Ulsoor' ? 'ulsoor' : loc) } }}>{loc}</Button>)}</div><Button tone="text" icon="target" className="mt-2" onClick={requestLocation}>Use my location</Button></Modal>}
-    {dialog === 'closed' && <Modal heading="This place is closed" close={() => setDialog(null)}><p className="text-field-muted"><strong className="text-field-error">{place(closedId).name} is closed today (sample).</strong> Try this nearby replacement instead.</p><div className={`${border} my-3 p-2`}><ul><PlaceRow p={place(replacement)} open={() => { setDialog(null); openPlace(replacement,screen === 'place' ? placeBack : screen) }}/></ul></div><div className="flex flex-wrap gap-2"><Button tone="primary" onClick={() => { setWalk({...walk,ids:walk.ids.includes(closedId) ? [...new Set(walk.ids.map(id => id === closedId ? replacement : id))] : [...new Set([...walk.ids,replacement])]}); setDialog(null); setExpanded(true); go('trail'); notify(`${place(replacement).name} is now on your trail.`) }}>Use replacement</Button><Button onClick={() => setDialog(null)}>Keep current trail</Button></div></Modal>}
+    {(dialog === 'closed' || dialog === 'remix') && <Modal heading={dialog === 'closed' ? 'This place is closed' : 'Compare trail stops'} close={() => setDialog(null)}>
+      <p className="text-field-muted">{dialog === 'closed' && <strong className="text-field-error">{place(closedId).name} is closed today. </strong>}Walking times, costs and opening hours are sample estimates.</p>
+      {replacement ? <>
+        <div className="my-4 grid grid-cols-2 gap-2">{[place(closedId),replacement].map((stop,i) => <section key={stop.id} className={`${border} min-w-0 p-2.5 sm:p-3`}>
+          <p className={`${label} text-field-route`}>{i ? 'Alternative' : 'Current stop'}</p><h3 className="mt-1 font-editorial text-xl leading-tight">{stop.name}</h3>
+          <dl className="mt-2 divide-y divide-field-line text-sm">{[['Walking time', `${Math.round(leg(remixFrom,stop.id)*15)} min`],['Estimated cost',money(stop.cost)],['Opening hours',stop.id === 5 ? 'Closed today' : stop.hours],['Why this stop',i ? `Nearest unused demo stop from ${remixFrom ? place(remixFrom).name : 'the start'}. ${stop.activity}` : stop.activity]].map(([name,value]) => <div key={name} className="py-1.5"><dt className="font-bold">{name}</dt><dd className="text-field-muted">{value}</dd></div>)}</dl>
+          {i === 1 && <Button tone="text" className="-ml-2" onClick={() => { setDialog(null); openPlace(stop.id,screen === 'place' ? placeBack : screen) }}>Details</Button>}
+        </section>)}</div>
+        <p className="mb-3 text-field-muted"><strong>Trail estimate:</strong> {time(stats.mins)} · {money(stats.total)} · {stats.km.toFixed(1)} km → {time(remixStats.mins)} · {money(remixStats.total)} · {remixStats.km.toFixed(1)} km</p>
+      </> : <p className="my-4 text-field-muted">All available sample places are already on this trail.</p>}
+      <div className="flex flex-wrap gap-2"><Button tone="primary" disabled={!replacement} onClick={() => { if (!replacement) return; setWalk({...walk,ids:nextIds}); setDialog(null); setExpanded(true); go('trail'); setSelected(replacement.id); notify(`${replacement.name} is now on your trail.`) }}>Accept</Button><Button onClick={() => setDialog(null)}>Keep Current</Button><Button tone="text" icon="back" onClick={() => setDialog(null)}>Cancel</Button></div>
+    </Modal>}
+    {dialog === 'skip' && current && <Modal heading="Skip this stop?" close={() => setDialog(null)}><p className="mb-3 text-field-muted">Skip {current.name} and recalculate the remaining sample route, time and spend?</p><div className="flex flex-wrap gap-2"><Button tone="primary" onClick={confirmSkip}>Confirm skip</Button><Button onClick={() => setDialog(null)}>Cancel</Button></div></Modal>}
     {dialog === 'end' && <Modal heading="End this exploration?" close={() => setDialog(null)}><p className="mb-3 text-field-muted">The journal summary will include the stops you’ve marked done.</p><div className="flex flex-wrap gap-2"><Button tone="primary" onClick={() => finish()}>End exploration</Button><Button onClick={() => setDialog(null)}>Keep exploring</Button></div></Modal>}
   </div>
 }
