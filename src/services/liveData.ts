@@ -269,12 +269,11 @@ export async function fetchCurrentWeather(origin: GeoPoint, signal?: AbortSignal
 
 export async function fetchRoadRoute(points: GeoPoint[], mode: string, signal?: AbortSignal): Promise<RoadRoute> {
   if (points.length < 2) throw new Error("At least two locations are needed to calculate a route.");
+  if (mode === "Public Transport") throw new Error("Live public-transport routing is not available from this routing service yet.");
   const profile = mode === "Cycling" ? "routed-bike" : mode === "Driving" ? "routed-car" : "routed-foot";
   const routeKey = `waypoint-road-route-v1-${profile}-${points.map(p => `${p.lat.toFixed(5)},${p.lon.toFixed(5)}`).join(";")}`;
   const cached = readCache<RoadRoute>(routeKey, ROUTE_CACHE_TTL);
   if (cached) return cached;
-
-  if (mode === "Public Transport") throw new Error("Live public-transport routing is not available from this routing service yet.");
   const wait = Math.max(0, 1000 - (Date.now() - lastRouteRequestAt));
   if (wait) await new Promise((resolve) => window.setTimeout(resolve, wait));
   if (signal?.aborted) throw new DOMException("Route request cancelled", "AbortError");
