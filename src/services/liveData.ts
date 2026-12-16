@@ -20,6 +20,20 @@ export type CurrentWeather = {
   rainProbability: number | null;
 };
 
+export type LocationResult = GeoPoint & {
+  id: number;
+  country: string;
+  admin1?: string;
+  timezone?: string;
+};
+
+export type CurrentAirQuality = {
+  pm2_5: number | null;
+  pm10: number | null;
+  uvIndex: number | null;
+  observedAt: string;
+};
+
 export type RoadRoute = {
   distanceKm: number;
   durationMinutes: number;
@@ -30,6 +44,8 @@ export type RoadRoute = {
 
 const OVERPASS_ENDPOINT = import.meta.env.VITE_OVERPASS_API_URL || "https://overpass-api.de/api/interpreter";
 const WEATHER_ENDPOINT = import.meta.env.VITE_WEATHER_API_URL || "https://api.open-meteo.com/v1/forecast";
+const GEOCODING_ENDPOINT = "https://geocoding-api.open-meteo.com/v1/search";
+const AIR_QUALITY_ENDPOINT = "https://air-quality-api.open-meteo.com/v1/air-quality";
 const ROUTING_BASE = import.meta.env.VITE_OSRM_BASE_URL || "https://routing.openstreetmap.de";
 const PLACE_CACHE_TTL = 30 * 60 * 1000;
 const WEATHER_CACHE_TTL = 10 * 60 * 1000;
@@ -303,5 +319,52 @@ export async function fetchRoadRoute(points: GeoPoint[], mode: string, signal?: 
     provider: "FOSSGIS / OpenStreetMap routing",
   };
   writeCache(routeKey, result);
+  return result;
+}
+
+
+export async function searchLocations(query: string, signal?: AbortSignal): Promise<LocationResult[]> {
+  const term = query.trim();
+  if (term.length < 2) return [];
+  const url = new URL(GEOCODING_ENDPOINT);
+  url.search = new URLSearchParams({ name: term, count: "8", language: "en", format: "json" }).toString();
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error(`Location search failed (${response.status}).`);
+  const payload = await response.json();
+  return (payload.results || []).map((item: any) => ({
+    id: Number(item.id),
+    lat: Number(item.latitude),
+    lon: Number(item.longitude),
+    label: [item.name, item.admin1, item.country].filter(Boolean).join(", "),
+    country: String(item.country || ""),
+    admin1: item.admin1 ? String(item.admin1) : undefined,
+    timezone: item.timezone ? String(item.timezone) : undefined,
+  })).filter((item: LocationResult) => Number.isFinite(item.lat) && Number.isFinite(item.lon));
+}
+
+export async function fetchCurrentAirQuality(origin: GeoPoint, signal?: AbortSignal, forceRefresh = false): Promise<CurrentAirQuality> {
+  const cacheKey = `waypoint-air-quality-v1-${origin.lat.toFixed(2)}-${origin.lon.toFixed(2)}`;
+  const cached = readCache<CurrentAirQuality>(cacheKey, WEATHER_CACHE_TTL);
+  if (cached && !forceRefresh) return cached;
+
+  const url = new URL(AIR_QUALITY_ENDPOINT);
+  url.search = new URLSearchParams({
+    latitude: String(origin.lat),
+    longitude: String(origin.lon),
+    current: "pm2_5,pm10,uv_index",
+    timezone: "auto",
+  }).toString();
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error(`Air-quality lookup failed (${response.status}).`);
+  const payload = await response.json();
+  const current = payload.current;
+  if (!current) throw new Error("Current air-quality data was not included in the response.");
+  const result: CurrentAirQuality = {
+    pm2_5: Number.isFinite(Number(current.pm2_5)) ? Number(current.pm2_5) : null,
+    pm10: Number.isFinite(Number(current.pm10)) ? Number(current.pm10) : null,
+    uvIndex: Number.isFinite(Number(current.uv_index)) ? Number(current.uv_index) : null,
+    observedAt: String(current.time || ""),
+  };
+  writeCache(cacheKey, result);
   return result;
 }
