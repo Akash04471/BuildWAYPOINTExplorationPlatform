@@ -6,15 +6,18 @@ WAYPOINT now loads nearby places, current weather, map tiles, and road routes fr
 
 | Feature | Provider | Data used | Cache in the browser |
 |---|---|---|---|
+| Location search | Open-Meteo Geocoding API | Searchable city and administrative-area names, country, timezone and coordinates | No persistent cache |
 | Nearby destinations | OpenStreetMap Overpass API | Named places, coordinates, categories, opening-hour tags, fee tags, contact details, access tags, optional image links | 30 minutes |
 | Current weather | Open-Meteo Forecast API | Current temperature, feels-like temperature, humidity, precipitation, weather code, wind speed, hourly precipitation probability | 10 minutes |
+| Air quality | Open-Meteo Air Quality API | Modelled PM2.5, PM10 and UV index for the selected location | 10 minutes |
 | Walking, cycling, driving | FOSSGIS OSRM services | Road route geometry, route distance, route duration and leg summaries | 30 minutes |
 | Map display | OpenStreetMap standard raster tiles | Map tiles for the current visible map view | Browser HTTP cache |
 
-The app requests device location only after the user selects **Use my location**. Without that permission, it searches around the central Bengaluru fallback coordinate. Coordinates are sent to the selected public providers when they are used.
+The app supports searching for a city or administrative area through Open-Meteo Geocoding, selecting a result, or requesting device location only after the user selects **Use my location**. If neither is used, it searches around the central Bengaluru fallback coordinate. Coordinates are sent to the selected public providers when they are used.
 
 ## Data quality rules
 
+- Air-quality PM2.5 and PM10 are modelled forecast values, not roadside sensor readings. The interface does not translate them into India's CPCB AQI bands.
 - Ratings and review counts are not invented. OpenStreetMap place records do not provide a consistent rating/review field, so the interface marks them as unavailable.
 - Prices are shown only when a fee is explicitly listed as INR, or a record states `fee=no`. Other fee formats are left unknown.
 - Opening hours are shown only when an `opening_hours` tag exists.
