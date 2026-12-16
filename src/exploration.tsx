@@ -135,7 +135,7 @@ export function TrailMap({
         key: `${zoom}-${wrappedX}-${y}`,
         x: (x * 256 - baseX),
         y: (y * 256 - baseY),
-        url: `https://tile.openstreetmap.org/${zoom}/${wrappedX}/${y}.png`,
+        url: `${import.meta.env.VITE_OSM_TILE_URL || "https://tile.openstreetmap.org"}/${zoom}/${wrappedX}/${y}.png`,
       });
     }
   }
