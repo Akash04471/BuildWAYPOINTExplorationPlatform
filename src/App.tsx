@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { categories, Icon, matchesCategory, money, moods, Photo, place, places, presets, time, TrailMap, type Place } from './exploration'
+import { categories, Icon, matchesCategory, money, moods, Photo, place, places, setLivePlaces, time, TrailMap, type Place } from './exploration'
+import { fetchCurrentWeather, fetchNearbyPlaces, fetchRoadRoute, type CurrentWeather, type GeoPoint, type RoadRoute } from './services/liveData'
 
 type View = 'discover' | 'plan' | 'generate' | 'trails' | 'map' | 'journal' | 'profile' | 'live'
 type Prefs = { start: string; duration: number; budget: number; interests: string[]; mood: string; mode: string; distance: number; group: string; note: string }
 type Trail = { name: string; ids: number[]; prefs: Prefs }
 type Entry = { trail: Trail; visited: number[]; date: string; photos: number[]; challenge: boolean }
 type Message = { text: string; user?: boolean; action?: 'plan' | 'remix' | 'map'; query?: string; id?: number; reason?: string }
-const starts = ['Bengaluru · City centre', 'Bengaluru · Cubbon Park', 'Bengaluru · Church Street', 'Bengaluru · Ulsoor']
-const origins = [[253,222], places[0].point, places[2].point, places[3].point]
-const defaultPrefs: Prefs = { start: starts[0], duration: 180, budget: 500, interests: ['Nature', 'Food', 'Art & Culture'], mood: 'Surprise me', mode: 'Walking', distance: 5, group: 'Solo', note: '' }
-const defaultTrail = { ...presets[0], prefs: defaultPrefs }
+const DEFAULT_ORIGIN: GeoPoint = { lat: 12.976, lon: 77.606, label: "Bengaluru · Central search area" }
+const starts = [DEFAULT_ORIGIN.label, "My current location"]
+const defaultPrefs: Prefs = { start: starts[0], duration: 180, budget: 500, interests: ["Nature", "Food", "Art & Culture"], mood: "Surprise me", mode: "Walking", distance: 5, group: "Solo", note: "" }
+const defaultTrail: Trail = { name: "Nearby discoveries", ids: [], prefs: defaultPrefs }
 const primary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#123c81] disabled:bg-[#64768e]'
 const secondary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-semibold text-ink transition-colors hover:border-[#a9bcda] hover:bg-wash disabled:text-muted'
 const iconButton = 'inline-grid size-11 shrink-0 place-items-center rounded-xl border border-line bg-white text-ink hover:bg-wash disabled:text-muted'
@@ -18,9 +19,9 @@ const panel = 'rounded-2xl border border-line bg-white shadow-[0_3px_10px_#182b4
 const input = 'min-h-11 w-full rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink placeholder:text-muted'
 const title = 'font-display text-[26px] leading-tight font-extrabold tracking-[-.035em] sm:text-[28px]'
 const navigation = [{ id: 'discover', name: 'Discover', short: 'Discover', icon: 'compass' }, { id: 'trails', name: 'My Trails', short: 'Trails', icon: 'route' }, { id: 'map', name: 'Explore Map', short: 'Map', icon: 'map' }, { id: 'journal', name: 'Journal', short: 'Journal', icon: 'book' }, { id: 'profile', name: 'Profile', short: 'Profile', icon: 'user' }] as const
-const phases = ['Understanding your preferences', 'Discovering relevant locations', 'Comparing destinations', 'Optimising the exploration route', 'Building your Curiosity Trail']
+const phases = ['Getting your location', 'Finding nearby places', 'Comparing available stops', 'Calculating a road route', 'Preparing your Curiosity Trail']
 const remixReasons = ['A stop is closed', 'I have less time', 'Lower my budget', 'I skipped a stop', 'Try a new interest', 'Find somewhere closer']
-const examples = ['A relaxed 2-hour walk', 'Coffee and art under ₹500', 'Find a peaceful place']
+const examples = ['A relaxed 2-hour walk', 'Find cafés nearby', 'Find a peaceful place']
 
 function useStored<T,>(key: string, initial: T) {
   const [value, setValue] = useState<T>(() => { try { const saved = localStorage.getItem(`waypoint-${key}`); return saved ? JSON.parse(saved) as T : initial } catch { return initial } })
@@ -28,18 +29,58 @@ function useStored<T,>(key: string, initial: T) {
   return [value, setValue] as const
 }
 
-function routeStats(ids: number[], prefs: Prefs, scenic = false, start = origins[Math.max(0, starts.indexOf(prefs.start))]) {
+function haversine(a: GeoPoint, b: GeoPoint) {
+  const rad = (n: number) => n * Math.PI / 180
+  const dLat = rad(b.lat - a.lat), dLon = rad(b.lon - a.lon)
+  const h = Math.sin(dLat/2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLon/2) ** 2
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1-h))
+}
+
+function routeStats(ids: number[], prefs: Prefs, scenic = false, start: GeoPoint = DEFAULT_ORIGIN) {
   let from = start
-  const legs = ids.map(id => {
-    const p = place(id)
-    const leg = Math.hypot(from[0]-p.point[0], from[1]-p.point[1]) / 77 * (scenic ? 1.18 : 1)
-    from = p.point
-    return leg
+  const selected = ids.map(id => places.find(p => p.id === id)).filter((p): p is Place => Boolean(p))
+  const legs = selected.map(p => {
+    const km = haversine(from, { lat: p.lat, lon: p.lon, label: p.name }) * (scenic ? 1.12 : 1)
+    from = { lat: p.lat, lon: p.lon, label: p.name }
+    return km
   })
   const distance = legs.reduce((a,b) => a+b, 0)
-  const speed = ({ Walking: 4.5, Cycling: 11, Driving: 21, 'Public Transport': 13 } as Record<string, number>)[prefs.mode] || 4.5
+  const speed = ({ Walking: 4.5, Cycling: 11, Driving: 21 } as Record<string, number>)[prefs.mode] || 4.5
   const travel = Math.ceil(distance / speed * 60)
-  return { legs, distance, travel, duration: travel + ids.reduce((sum,id) => sum + place(id).duration, 0), cost: ids.reduce((sum,id) => sum + place(id).cost, 0) }
+  const fees = selected.map(p => p.cost)
+  const cost = fees.every((fee): fee is number => fee !== null) ? fees.reduce((sum, fee) => sum + fee, 0) : null
+  return { legs, distance, travel, duration: travel + selected.reduce((sum,p) => sum + p.duration, 0), cost }
+}
+
+function compose(prefs: Prefs, origin: GeoPoint = DEFAULT_ORIGIN): Trail {
+  const moodCat = moods.find(m => m.name === prefs.mood)?.cat
+  let best: number[] = [], high = -Infinity
+  function visit(ids: number[]) {
+    const stats = routeStats(ids, prefs, false, origin)
+    if (stats.cost !== null && stats.cost > prefs.budget) return
+    if (stats.duration > prefs.duration || stats.distance > prefs.distance) return
+    const interest = new Set<string>()
+    const score = ids.reduce((n,id) => {
+      const p = places.find(item => item.id === id)
+      if (!p) return n
+      const hits = prefs.interests.filter(cat => matchesCategory(p,cat))
+      hits.forEach(cat => interest.add(cat))
+      return n + (hits.length ? 4 : 0) + (moodCat && matchesCategory(p,moodCat) ? (prefs.mood === 'Surprise me' ? .7 : 3) : 0)
+    }, 0) + ids.length * 5 + interest.size * 3 - stats.distance * 1.1
+    if (ids.length && score > high) { best = ids; high = score }
+    if (ids.length < (prefs.duration >= 210 ? 4 : 3)) {
+      places.filter(p => !ids.includes(p.id)).forEach(p => visit([...ids,p.id]))
+    }
+  }
+  visit([])
+  const name = prefs.mood === 'Slow & calm' ? 'A Nearby Slow Escape' : prefs.interests.includes('Food') && prefs.interests.includes('Nature') ? 'The Nearby Green & Bean Loop' : prefs.interests.includes('Art & Culture') ? 'The Creative Quarter' : 'Nearby, Off Script'
+  return { name, ids: best, prefs }
+}
+
+function initialTrail(): Trail | null {
+  const params = new URLSearchParams(location.search)
+  const ids = params.get('stops')?.split(',').map(Number).filter(Number.isSafeInteger) || []
+  return ids.length ? { ...defaultTrail, name: (params.get('trail') || 'Shared Nearby Trail').slice(0,80), ids: [...new Set(ids)] } : null
 }
 
 function readPrompt(text: string, base: Prefs): Prefs {
@@ -51,7 +92,7 @@ function readPrompt(text: string, base: Prefs): Prefs {
   const aliases = [/caf[eé]|coffee|food|brew/, /art|mural|culture|heritage|museum/, /nature|peace|relax|calm|park|green/, /photo|camera|sunset|lake/, /hidden|book|quiet|surprise/, /shop|market/, /adventure|active/]
   const interests = categories.filter((_,i) => aliases[i].test(q)).map(c => c.name)
   const mode = /cycl|bik(e|ing)/.test(q) ? 'Cycling' : /drive|driving|car\b/.test(q) ? 'Driving' : /bus|metro|public transport/.test(q) ? 'Public Transport' : /walk/.test(q) ? 'Walking' : base.mode
-  const start = /start.*church street/.test(q) ? starts[2] : /start.*cubbon/.test(q) ? starts[1] : /start.*ulsoor/.test(q) ? starts[3] : base.start
+  const start = /current location|near me|from here/.test(q) ? starts[1] : base.start
   const maxKm = q.match(/(\d+(?:\.\d+)?)\s*km/)
   return { ...base, note: text, duration: minutes ? Math.max(10, +minutes[1]) : hour ? Math.round((nums[hour[1]] ?? +hour[1]) * 60) : /quick/.test(q) ? 60 : base.duration, budget: /free|no spend/.test(q) ? 0 : cost ? Number(cost[1].replaceAll(',', '')) : base.budget, interests: interests.length ? interests : base.interests, mood: /peace|calm|relax|slow/.test(q) ? 'Slow & calm' : /spontan|surprise/.test(q) ? 'Surprise me' : base.mood, mode, start, distance: maxKm ? +maxKm[1] : base.distance, group: /group|friends|four people/.test(q) ? 'Group' : /solo|alone/.test(q) ? 'Solo' : base.group }
 }
