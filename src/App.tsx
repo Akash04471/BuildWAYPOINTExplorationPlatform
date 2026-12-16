@@ -1,3 +1,410 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { categories, Icon, matchesCategory, money, moods, Photo, place, places, presets, time, TrailMap, type Place } from './exploration'
+
+type View = 'discover' | 'plan' | 'generate' | 'trails' | 'map' | 'journal' | 'profile' | 'live'
+type Prefs = { start: string; duration: number; budget: number; interests: string[]; mood: string; mode: string; distance: number; group: string; note: string }
+type Trail = { name: string; ids: number[]; prefs: Prefs }
+type Entry = { trail: Trail; visited: number[]; date: string; photos: number[]; challenge: boolean }
+type Message = { text: string; user?: boolean; action?: 'plan' | 'remix' | 'map'; query?: string; id?: number; reason?: string }
+const starts = ['Bengaluru · City centre', 'Bengaluru · Cubbon Park', 'Bengaluru · Church Street', 'Bengaluru · Ulsoor']
+const origins = [[253,222], places[0].point, places[2].point, places[3].point]
+const defaultPrefs: Prefs = { start: starts[0], duration: 180, budget: 500, interests: ['Nature', 'Food', 'Art & Culture'], mood: 'Surprise me', mode: 'Walking', distance: 5, group: 'Solo', note: '' }
+const defaultTrail = { ...presets[0], prefs: defaultPrefs }
+const primary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-brand px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#123c81] disabled:bg-[#64768e]'
+const secondary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-line bg-white px-4 py-2.5 text-sm font-semibold text-ink transition-colors hover:border-[#a9bcda] hover:bg-wash disabled:text-muted'
+const iconButton = 'inline-grid size-11 shrink-0 place-items-center rounded-xl border border-line bg-white text-ink hover:bg-wash disabled:text-muted'
+const textButton = 'inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-bold text-brand hover:bg-wash'
+const panel = 'rounded-2xl border border-line bg-white shadow-[0_3px_10px_#182b4708]'
+const input = 'min-h-11 w-full rounded-xl border border-line bg-white px-3 py-2 text-sm text-ink placeholder:text-muted'
+const title = 'font-display text-[26px] leading-tight font-extrabold tracking-[-.035em] sm:text-[28px]'
+const navigation = [{ id: 'discover', name: 'Discover', short: 'Discover', icon: 'compass' }, { id: 'trails', name: 'My Trails', short: 'Trails', icon: 'route' }, { id: 'map', name: 'Explore Map', short: 'Map', icon: 'map' }, { id: 'journal', name: 'Journal', short: 'Journal', icon: 'book' }, { id: 'profile', name: 'Profile', short: 'Profile', icon: 'user' }] as const
+const phases = ['Understanding your preferences', 'Discovering relevant locations', 'Comparing destinations', 'Optimising the exploration route', 'Building your Curiosity Trail']
+const remixReasons = ['A stop is closed', 'I have less time', 'Lower my budget', 'I skipped a stop', 'Try a new interest', 'Find somewhere closer']
+const examples = ['A relaxed 2-hour walk', 'Coffee and art under ₹500', 'Find a peaceful place']
+
+function useStored<T,>(key: string, initial: T) {
+  const [value, setValue] = useState<T>(() => { try { const saved = localStorage.getItem(`waypoint-${key}`); return saved ? JSON.parse(saved) as T : initial } catch { return initial } })
+  useEffect(() => { try { localStorage.setItem(`waypoint-${key}`, JSON.stringify(value)) } catch { /* storage unavailable */ } }, [key, value])
+  return [value, setValue] as const
+}
+
+function routeStats(ids: number[], prefs: Prefs, scenic = false, start = origins[Math.max(0, starts.indexOf(prefs.start))]) {
+  let from = start
+  const legs = ids.map(id => {
+    const p = place(id)
+    const leg = Math.hypot(from[0]-p.point[0], from[1]-p.point[1]) / 77 * (scenic ? 1.18 : 1)
+    from = p.point
+    return leg
+  })
+  const distance = legs.reduce((a,b) => a+b, 0)
+  const speed = ({ Walking: 4.5, Cycling: 11, Driving: 21, 'Public Transport': 13 } as Record<string, number>)[prefs.mode] || 4.5
+  const travel = Math.ceil(distance / speed * 60)
+  return { legs, distance, travel, duration: travel + ids.reduce((sum,id) => sum + place(id).duration, 0), cost: ids.reduce((sum,id) => sum + place(id).cost, 0) }
+}
+
+function readPrompt(text: string, base: Prefs): Prefs {
+  const q = text.toLowerCase()
+  const hour = q.match(/(\d+(?:\.\d+)?|one|two|three|four|half)[ -]*(?:hours?|hrs?|h\b)/)
+  const minutes = q.match(/(\d+)[ -]*(?:minutes?|mins?)/)
+  const nums: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, half: .5 }
+  const cost = q.match(/(?:₹|inr\s*|rs\.?\s*|under\s+|budget(?:\s+of)?\s+)(\d[\d,]*)/)
+  const aliases = [/caf[eé]|coffee|food|brew/, /art|mural|culture|heritage|museum/, /nature|peace|relax|calm|park|green/, /photo|camera|sunset|lake/, /hidden|book|quiet|surprise/, /shop|market/, /adventure|active/]
+  const interests = categories.filter((_,i) => aliases[i].test(q)).map(c => c.name)
+  const mode = /cycl|bik(e|ing)/.test(q) ? 'Cycling' : /drive|driving|car\b/.test(q) ? 'Driving' : /bus|metro|public transport/.test(q) ? 'Public Transport' : /walk/.test(q) ? 'Walking' : base.mode
+  const start = /start.*church street/.test(q) ? starts[2] : /start.*cubbon/.test(q) ? starts[1] : /start.*ulsoor/.test(q) ? starts[3] : base.start
+  const maxKm = q.match(/(\d+(?:\.\d+)?)\s*km/)
+  return { ...base, note: text, duration: minutes ? Math.max(10, +minutes[1]) : hour ? Math.round((nums[hour[1]] ?? +hour[1]) * 60) : /quick/.test(q) ? 60 : base.duration, budget: /free|no spend/.test(q) ? 0 : cost ? Number(cost[1].replaceAll(',', '')) : base.budget, interests: interests.length ? interests : base.interests, mood: /peace|calm|relax|slow/.test(q) ? 'Slow & calm' : /spontan|surprise/.test(q) ? 'Surprise me' : base.mood, mode, start, distance: maxKm ? +maxKm[1] : base.distance, group: /group|friends|four people/.test(q) ? 'Group' : /solo|alone/.test(q) ? 'Solo' : base.group }
+}
+
+function compose(prefs: Prefs): Trail {
+  const moodCat = moods.find(m => m.name === prefs.mood)?.cat
+  let best: number[] = [], high = -Infinity
+  function visit(ids: number[]) {
+    const stats = routeStats(ids, prefs)
+    if (stats.cost > prefs.budget || stats.duration > prefs.duration || stats.distance > prefs.distance) return
+    const interest = new Set<string>()
+    const score = ids.reduce((n,id) => {
+      const p = place(id)
+      const hits = prefs.interests.filter(cat => matchesCategory(p,cat))
+      hits.forEach(cat => interest.add(cat))
+      return n + (hits.length ? 4 : 0) + (moodCat && matchesCategory(p,moodCat) ? (prefs.mood === 'Surprise me' ? .7 : 3) : 0) + (prefs.group === 'Group' && [1,3,4,5].includes(id) ? 1 : 0)
+    }, 0) + ids.length * 5 + interest.size * 3 - stats.distance * 1.1
+    if (ids.length && score > high) { best = ids; high = score }
+    if (ids.length < (prefs.duration >= 210 ? 4 : 3)) places.filter(p => !ids.includes(p.id)).forEach(p => visit([...ids,p.id]))
+  }
+  visit([])
+  const name = prefs.mood === 'Slow & calm' ? 'A Slow Bengaluru Escape' : prefs.interests.includes('Food') && prefs.interests.includes('Nature') ? 'The Green & Bean Loop' : prefs.interests.includes('Art & Culture') ? 'The Creative Quarter' : 'Bengaluru, Off Script'
+  return { name, ids: best, prefs }
+}
+
+function initialTrail(): Trail | null {
+  const shared = new URLSearchParams(location.search).get('stops')?.split(',').map(Number).filter(id => places.some(p => p.id === id))
+  return shared?.length ? { ...defaultTrail, name: (new URLSearchParams(location.search).get('trail') || 'Shared Curiosity Trail').slice(0,80), ids: [...new Set(shared)] } : null
+}
+
+function Section({ label, detail, action, children }: { label: string; detail?: string; action?: ReactNode; children: ReactNode }) {
+  return <section><div className="mb-4 flex flex-wrap items-end justify-between gap-x-3 gap-y-1"><div><h2 className={title}>{label}</h2>{detail && <p className="mt-1 text-sm leading-6 text-muted">{detail}</p>}</div>{action}</div>{children}</section>
+}
+
+function Stat({ icon, value, label }: { icon: string; value: ReactNode; label: string }) {
+  return <div className="flex min-w-0 items-center gap-2.5 p-3 sm:p-4"><span className="grid size-9 shrink-0 place-items-center rounded-xl bg-wash text-brand"><Icon name={icon} size={17} /></span><div className="min-w-0"><strong className="block font-display text-base font-extrabold sm:text-lg">{value}</strong><span className="text-sm text-muted">{label}</span></div></div>
+}
+
+function PlaceCard({ p, saved, onSave, onOpen }: { p: Place; saved: boolean; onSave: () => void; onOpen: () => void }) {
+  const cat = categories.find(c => c.name === p.category)
+  return <article className={`${panel} group relative overflow-hidden`}>
+    <button onClick={onOpen} aria-label={`View ${p.name}`} className="block w-full text-left">
+      <div className="overflow-hidden"><Photo id={p.id} className="h-[151px] w-full transition-transform duration-500 group-hover:scale-105 md:h-[154px] xl:h-[166px]" /></div>
+      <div className="space-y-2.5 p-4"><div className="flex flex-wrap items-center justify-between gap-1.5"><span className={`rounded-md px-2 py-1 text-xs font-bold ${cat?.tone}`}>{p.category}</span><span className="flex items-center gap-1 text-sm font-bold"><span className="text-[#996008]"><Icon name="star" filled size={14} /></span>{p.rating}</span></div>
+      <h3 className="font-display text-[17px] leading-snug font-extrabold tracking-tight">{p.name}</h3>
+      <div className="flex flex-wrap justify-between gap-1 border-t border-line pt-2.5 text-sm text-muted"><span className="flex items-center gap-1"><Icon name="pin" size={15} />{p.km} km away</span><span className="font-semibold text-ink">{money(p.cost)}</span></div></div>
+    </button>
+    <button aria-label={`${saved ? 'Unsave' : 'Save'} ${p.name}`} aria-pressed={saved} onClick={onSave} className="absolute right-2.5 top-2.5 grid size-11 place-items-center rounded-full bg-white text-brand shadow-md hover:bg-wash"><Icon name="bookmark" size={18} filled={saved}/></button>
+  </article>
+}
+
+function Modal({ title: heading, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useEffect(() => { const dialog = ref.current; dialog?.showModal(); return () => dialog?.close() }, [])
+  return <dialog ref={ref} aria-labelledby="modal-title" onCancel={e => { e.preventDefault(); onClose() }} onClick={e => { if (e.target === e.currentTarget) onClose() }} className="fixed inset-x-0 bottom-0 m-0 max-h-[90dvh] w-full max-w-none overflow-auto rounded-t-3xl border border-line bg-white text-ink shadow-2xl backdrop:bg-[#101b32]/45 sm:inset-0 sm:m-auto sm:w-[min(92vw,620px)] sm:rounded-3xl">
+    <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-line bg-white px-5 py-3"><h2 id="modal-title" className="font-display text-xl font-extrabold">{heading}</h2><button className={iconButton} aria-label="Close dialog" onClick={onClose}><Icon name="x" /></button></div>
+    <div className="p-5">{children}</div>
+  </dialog>
+}
+
 export default function App() {
-  return <div className="min-h-screen flex items-center justify-center"></div>
+  const [shared] = useState(initialTrail)
+  const [view, setView] = useState<View>(shared ? 'trails' : 'discover')
+  const [storedTrail, storeTrail] = useStored<Trail>('working-trail', defaultTrail)
+  const trail = shared && !storedTrail.ids.length ? shared : storedTrail
+  useEffect(() => { if (shared) storeTrail(shared) }, [shared])
+  const [savedPlaces, setSavedPlaces] = useStored<number[]>('saved-places', [])
+  const [savedTrails, setSavedTrails] = useStored<Trail[]>('saved-trails', [])
+  const [history, setHistory] = useStored<Entry[]>('history', [])
+  const [profile, setProfile] = useStored('preferences', { name: 'Alex Morgan', prefs: defaultPrefs, reminders: false, sharing: false, largeMap: false })
+  const [session, setSession] = useStored('session', { visited: [] as number[], skipped: [] as number[], photos: [] as number[], active: false, paused: false, challenge: false })
+  const [draft, setDraft] = useState<Prefs>(profile.prefs)
+  const [step, setStep] = useState(0)
+  const [phase, setPhase] = useState(0)
+  const [generation, setGeneration] = useState<Trail | null>(null)
+  const [query, setQuery] = useState('')
+  const [cat, setCat] = useState('')
+  const [mood, setMood] = useState('')
+  const [sort, setSort] = useState('Curated')
+  const [all, setAll] = useState(false)
+  const [selected, setSelected] = useState<number | undefined>()
+  const [detail, setDetail] = useState<number | null>(null)
+  const [modal, setModal] = useState<'location' | 'remix' | 'share' | 'end' | null>(null)
+  const [replace, setReplace] = useState<number | undefined>()
+  const [reason, setReason] = useState(remixReasons[0])
+  const [remixInterest, setRemixInterest] = useState('Nature')
+  const [mapList, setMapList] = useState(false)
+  const [scenic, setScenic] = useState(false)
+  const [toast, setToast] = useState('')
+  const toastTimer = useRef<number | undefined>(undefined)
+  const [chat, setChat] = useState(false)
+  const [chatInput, setChatInput] = useState('')
+  const [messages, setMessages] = useState<Message[]>([{ text: 'Tell me how much time you have, what you like, or what you’d change about your trail. I’ll work with the Bengaluru demo collection.' }])
+  const chatLog = useRef<HTMLDivElement>(null)
+  const headingRef = useRef<HTMLDivElement>(null)
+  const chatToggle = useRef<HTMLButtonElement>(null)
+  const chatField = useRef<HTMLInputElement>(null)
+  const stats = routeStats(trail.ids, trail.prefs, scenic)
+  const remaining = trail.ids.filter(id => !session.visited.includes(id))
+  const lastVisited = session.visited.at(-1)
+  const liveOrigin = lastVisited ? place(lastVisited).point : origins[Math.max(0, starts.indexOf(trail.prefs.start))]
+  const liveStats = routeStats(remaining, trail.prefs, scenic, liveOrigin)
+  const current = remaining[0] ? place(remaining[0]) : undefined
+  const upcoming = remaining[1] ? place(remaining[1]) : undefined
+  const progress = trail.ids.length ? Math.round(trail.ids.filter(id => session.visited.includes(id)).length / trail.ids.length * 100) : 0
+  const trailKey = (t: Trail) => `${t.name}:${t.ids.join(',')}`
+  const isSavedTrail = savedTrails.some(t => trailKey(t) === trailKey(trail))
+
+  function notify(text: string) { setToast(text); window.clearTimeout(toastTimer.current); toastTimer.current = window.setTimeout(() => setToast(''), 3200) }
+  function go(next: View) { setView(next); setSelected(undefined); window.scrollTo({ top: 0 }); window.requestAnimationFrame(() => headingRef.current?.focus({ preventScroll: true })) }
+  function setTrail(t: Trail) { storeTrail(t); setSession({ visited: [], skipped: [], photos: [], active: false, paused: false, challenge: false }); setScenic(false) }
+  function plan(text = '') { setChat(false); setDraft(text ? readPrompt(text, profile.prefs) : profile.prefs); setStep(0); go('plan') }
+  function startGeneration(prefs: Prefs) { setGeneration(compose(prefs)); setDraft(prefs); setPhase(0); go('generate') }
+  useEffect(() => {
+    if (view !== 'generate' || !generation) return
+    const interval = window.setInterval(() => setPhase(p => Math.min(p+1, phases.length-1)), 470)
+    const done = window.setTimeout(() => {
+      if (generation.ids.length) { setTrail(generation); go('trails'); notify('Your Curiosity Trail is ready.') }
+      else { setStep(1); go('plan'); notify('No demo stop fits those limits. Try more time or a longer distance.') }
+      setGeneration(null)
+    }, 2480)
+    return () => { window.clearInterval(interval); window.clearTimeout(done) }
+  }, [view, generation])
+  useEffect(() => { if (chat) { chatField.current?.focus() } }, [chat])
+  useEffect(() => { chatLog.current?.scrollTo({ top: chatLog.current.scrollHeight }) }, [messages, chat])
+
+  function savePlace(id: number) { const exists = savedPlaces.includes(id); setSavedPlaces(prev => exists ? prev.filter(n => n !== id) : [...prev,id]); notify(exists ? 'Place removed from your Journal.' : 'Place saved to your Journal.') }
+  function saveTrail() { setSavedTrails(prev => isSavedTrail ? prev.filter(t => trailKey(t) !== trailKey(trail)) : [trail,...prev]); notify(isSavedTrail ? 'Trail removed from your saved list.' : 'Trail saved to My Trails.') }
+  function addPlace(id: number) { if (trail.ids.includes(id)) { notify('This place is already on your trail.'); return } storeTrail({ ...trail, ids: [...trail.ids,id] }); notify(`${place(id).name} added to your trail.`) }
+  function removePlace(id: number, skip = false) { storeTrail({ ...trail, ids: trail.ids.filter(n => n !== id) }); if (selected === id) setSelected(undefined); if (skip) setSession(s => ({ ...s, skipped: [...s.skipped,id] })); notify(skip ? 'Stop skipped. Your remaining route is updated.' : 'Stop removed. Your route is updated.') }
+  function move(id: number, direction: number) { const ids = [...trail.ids], i = ids.indexOf(id), j = i + direction; if (j < 0 || j >= ids.length) return; [ids[i],ids[j]] = [ids[j],ids[i]]; storeTrail({ ...trail,ids }); notify('Stop order and route updated.') }
+  function mark(id: number, toggle = false) { const exists = session.visited.includes(id); setSession(s => ({ ...s, visited: exists && toggle ? s.visited.filter(n => n !== id) : [...new Set([...s.visited,id])] })); notify(exists && toggle ? 'Stop marked not visited.' : 'Stop marked visited.') }
+  function openRemix(id?: number, why = remixReasons[0]) { setReplace(id ?? (view === 'live' ? current?.id : trail.ids.find(n => !session.visited.includes(n)))); setReason(why); setModal('remix') }
+  function launch() { setSession(s => ({ ...s, active: true, paused: false })); go('live') }
+  function finish() {
+    if (session.visited.length || session.challenge) setHistory(items => [{ trail, visited: session.visited, photos: session.photos, challenge: session.challenge, date: new Date().toISOString() }, ...items])
+    setSession({ visited: [], skipped: [], photos: [], active: false, paused: false, challenge: false }); setModal(null); go('journal'); notify(session.visited.length || session.challenge ? 'Exploration recorded in your Journal.' : 'Exploration ended.')
+  }
+  function send(text: string) {
+    const q = text.trim(); if (!q) return
+    const lower = q.toLowerCase()
+    const intent = readPrompt(q, trail.prefs)
+    let response: Message
+    if (/replac|cheaper|closed|less time|shorten|lower.*budget|remix/.test(lower)) {
+      const i = /second|stop 2/.test(lower) ? 1 : /third|stop 3/.test(lower) ? 2 : Math.max(0,trail.ids.findIndex(id => !session.visited.includes(id)))
+      response = { text: `Let’s compare alternatives for ${trail.ids[i] ? place(trail.ids[i]).name : 'your trail'}. I’ll show the effect on the overall route before you apply a change.`, action: 'remix', id: trail.ids[i], reason: /cheap|budget|free/.test(lower) ? remixReasons[2] : /time|shorten/.test(lower) ? remixReasons[1] : remixReasons[0] }
+    } else if (/why|explain/.test(lower) && trail.ids.length) {
+      const p = place(trail.ids.find(id => lower.includes(place(id).name.toLowerCase())) || trail.ids[0])
+      response = { text: `${p.name} is a ${p.category.toLowerCase()} stop with roughly ${time(p.duration)} on site and ${p.cost ? `an estimated spend of ${money(p.cost)}` : 'no estimated entry cost'}. Its position helps connect the other stops within your walking or travel range.`, action: 'map' }
+    } else if (/plan|trail|hour|minute|under|₹|budget|group|walk/.test(lower)) {
+      const result = compose(intent)
+      response = { text: result.ids.length ? `I found ${result.ids.length} demo stops for ${time(intent.duration)} and a ${intent.budget ? money(intent.budget) : 'free'} budget${intent.group === 'Group' ? ' for your group' : ''}: ${result.ids.map(id => place(id).name).join(', ')}. Review the preferences and build the route.` : 'Nothing fits all those limits in the demo collection. Try a slightly longer outing or increase the distance in the planner.', action: 'plan', query: q }
+    } else {
+      const p = [...places].sort((a,b) => a.km - b.km).find(item => intent.interests.some(c => matchesCategory(item,c))) || places[0]
+      response = { text: `Try ${p.name} in ${p.area}. ${p.desc} It’s about ${p.km} km from the demo city centre and ${p.cost ? `costs around ${money(p.cost)}` : 'free to explore'}.`, id: p.id }
+    }
+    setMessages(prev => [...prev, { text: q, user: true }, response]); setChatInput('')
+  }
+
+  const statusLabel = (p: Place) => p.id === 5 ? 'Limited hours' : 'Typical hours'
+  const cards = (items: Place[]) => <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3">{items.map(p => <PlaceCard key={p.id} p={p} saved={savedPlaces.includes(p.id)} onSave={() => savePlace(p.id)} onOpen={() => setDetail(p.id)} />)}</div>
+  const sectionHead = (eyebrow: string, name: string, description: string, actions?: ReactNode) => <div className="mb-6 flex flex-wrap items-end justify-between gap-4"><div><p className="mb-2 text-sm font-bold text-brand">{eyebrow}</p><h1 className="font-display text-3xl leading-tight font-extrabold tracking-[-.04em] sm:text-[40px]">{name}</h1><p className="mt-2 max-w-[65ch] leading-6 text-muted">{description}</p></div>{actions && <div className="flex flex-wrap gap-2">{actions}</div>}</div>
+  const toggleInterest = (prefs: Prefs, interest: string) => ({ ...prefs, interests: prefs.interests.includes(interest) ? prefs.interests.filter(i => i !== interest) : [...prefs.interests,interest] })
+  const pills = <div className="flex flex-wrap gap-2">{categories.map(c => <button key={c.name} aria-pressed={cat === c.name} className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-3 font-semibold ${cat === c.name ? 'border-brand bg-wash text-brand' : 'border-line bg-white hover:bg-wash'}`} onClick={() => { setCat(cat === c.name ? '' : c.name); setMood('') }}><span className={`grid size-7 place-items-center rounded-full ${c.tone}`}><Icon name={c.icon} size={15}/></span>{c.name}</button>)}</div>
+
+  function mapCard(ids: number[], large = false, active = false, preview = false) {
+    const p = selected && ids.includes(selected) ? place(selected) : undefined
+    return <div className={`${panel} overflow-hidden`}>
+      {!large && <div className="flex min-h-[63px] items-center justify-between gap-2 px-4"><div className="flex items-center gap-2.5"><span className="grid size-9 place-items-center rounded-xl bg-wash text-brand"><Icon name="map" size={18}/></span><div><h3 className="font-display text-base font-extrabold">{preview ? 'Around you' : 'Route preview'}</h3><p className="text-sm text-muted">{preview ? 'Central Bengaluru' : trail.prefs.start}</p></div></div><button className="grid size-11 place-items-center rounded-lg text-brand hover:bg-wash" aria-label="Open full map" onClick={() => go('map')}><Icon name="expand" size={17}/></button></div>}
+      <TrailMap ids={ids} selected={selected} onSelect={setSelected} roomy={large || profile.largeMap} scenic={scenic} live={active} startPoint={preview ? undefined : active ? liveOrigin : origins[Math.max(0,starts.indexOf(trail.prefs.start))]} />
+      {p && <div className="flex flex-wrap items-center gap-3 border-t border-line p-3"><Photo key={p.id} id={p.id} className="size-12 rounded-lg"/><div className="min-w-0 flex-1"><strong>{p.name}</strong><p className="text-sm text-muted">{p.category} · {money(p.cost)}</p></div><button className={textButton} onClick={() => setDetail(p.id)}>Details <Icon name="chevron" size={16}/></button>{preview && <button className={textButton} onClick={() => setSelected(undefined)}>Clear</button>}</div>}
+      {!p && preview && <button className="flex min-h-11 w-full items-center justify-between gap-2 border-t border-line px-4 py-2 text-sm font-bold text-brand hover:bg-wash" onClick={() => go('map')}>Explore the map <Icon name="arrow" size={17}/></button>}
+    </div>
+  }
+
+  function trailCards(items: { name: string; ids: number[]; label?: string; prefs?: Prefs }[]) {
+    return <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{items.map((item,i) => { const prefs = item.prefs || profile.prefs; const info = routeStats(item.ids,prefs); return <button onClick={() => { setTrail({ name: item.name, ids: item.ids, prefs }); go('trails') }} key={`${item.name}-${i}`} className={`${panel} flex min-h-[108px] items-center gap-3 p-3 text-left hover:border-[#86a8d7]`}><Photo id={item.ids[0]} className="size-[76px] shrink-0 rounded-xl"/><div className="min-w-0 flex-1"><h3 className="font-display text-base font-extrabold">{item.name}</h3><p className="mt-1 text-sm text-muted">{item.label || `${item.ids.length} stops · ${time(info.duration)} · ${money(info.cost)}`}</p></div><span className="text-brand"><Icon name="chevron" size={17}/></span></button> })}</div>
+  }
+
+  const listed = places.filter(p => !cat || matchesCategory(p,cat)).sort((a,b) => sort === 'Closest' ? a.km-b.km : sort === 'Highest rated' ? +b.rating-+a.rating : sort === 'Lowest cost' ? a.cost-b.cost : 0)
+  const shown = all || cat ? listed : listed.slice(0,3)
+  const navActive = view === 'live' || view === 'generate' ? 'trails' : view === 'plan' ? 'discover' : view
+  const profileInitials = profile.name.trim().split(/\s+/).slice(0,2).map(n => n[0]).join('').toUpperCase() || 'WP'
+  const shareLink = `${location.origin}${location.pathname}?${new URLSearchParams({ trail: trail.name, stops: trail.ids.join(',') })}`
+
+  return <div className="min-h-screen pb-26 md:pb-10">
+    <header className="sticky top-0 z-30 border-b border-line bg-white">
+      <div className="mx-auto flex h-[73px] max-w-[1512px] items-center justify-between gap-3 px-4 sm:px-7 lg:px-10 xl:px-12">
+        <button className="flex min-h-11 items-center gap-2.5 rounded-lg text-left" onClick={() => go('discover')} aria-label="Waypoint home"><span className="grid size-9 place-items-center rounded-[11px] bg-brand text-white"><Icon name="compass" size={22}/></span><span className="font-display text-[19px] font-extrabold tracking-[.10em]">WAYPOINT</span></button>
+        <nav aria-label="Main navigation" className="hidden items-center gap-0.5 md:flex lg:gap-2">{navigation.map(n => <button key={n.id} aria-current={navActive === n.id ? 'page' : undefined} onClick={() => go(n.id)} className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl px-2 text-sm font-semibold lg:px-3 ${navActive === n.id ? 'bg-wash text-brand' : 'text-muted hover:bg-paper'}`}><Icon name={n.icon} size={17}/>{n.name}</button>)}</nav>
+        <div className="flex items-center gap-2.5"><button className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-line px-2.5 font-semibold text-ink hover:bg-wash sm:px-3" onClick={() => setModal('location')}><span className="text-brand"><Icon name="pin" size={17}/></span><span>Bengaluru</span><Icon name="down" size={14}/></button><button aria-label="Open profile" onClick={() => go('profile')} className="hidden size-11 place-items-center rounded-full bg-[#eaf0fb] font-bold text-brand hover:bg-wash lg:grid">{profileInitials}</button></div>
+      </div>
+    </header>
+    <main ref={headingRef} tabIndex={-1} className="mx-auto max-w-[1512px] space-y-8 px-4 pt-6 outline-none sm:px-7 sm:pt-8 lg:px-10 xl:px-12">
+      {view === 'discover' && <>
+        <section className="relative isolate overflow-hidden rounded-[26px] bg-[#152e2d] text-white shadow-[0_8px_28px_#1c362327]">
+          <Photo className="absolute inset-0 -z-20 h-full w-full object-[58%_52%]"/>
+          <div className="absolute inset-0 -z-10 bg-[linear-gradient(90deg,#102622_0%,#132a25e8_30%,#152e2675_62%,#10262215_100%)] max-sm:bg-[linear-gradient(90deg,#102622f5,#1026229e)]" />
+          <div className="relative max-w-[740px] px-5 py-7 sm:px-10 sm:py-9 lg:px-12 lg:py-10">
+            <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-white/35 bg-[#142d27]/80 px-3 py-1.5 text-xs font-bold tracking-[.12em] text-white"><span className="size-1.5 rounded-full bg-[#94e2ae]"/> THE CITY IS YOURS TO EXPLORE</div>
+            <h1 className="font-display text-[38px] leading-[1.03] font-extrabold tracking-[-.055em] sm:text-[54px] lg:text-[61px]">Beyond Directions.<br/><span className="text-[#c8efcf]">Into Discovery.</span></h1>
+            <p className="mt-4 max-w-[460px] text-sm leading-6 text-[#edf7f0] sm:text-base">Go beyond the usual spots. Discover things to do in Bengaluru and build a trail around what you love.</p>
+            <form onSubmit={e => { e.preventDefault(); plan(query.trim()) }} className="mt-5 flex flex-wrap items-center gap-2 rounded-[15px] bg-white p-1.5 text-ink shadow-lg sm:flex-nowrap">
+              <span className="ml-3 text-brand"><Icon name="sparkle" size={20}/></span>
+              <input aria-label="Where should curiosity take you?" placeholder="Where should curiosity take you?" className="min-h-11 min-w-0 flex-1 rounded-lg px-1.5 text-sm placeholder:text-muted sm:text-base" value={query} onChange={e => setQuery(e.target.value)} />
+              <button className={`${primary} max-[410px]:w-full`} type="submit">Plan a trail <Icon name="arrow" size={17}/></button>
+            </form>
+            <div className="mt-2 flex flex-wrap items-center gap-x-2"><span className="text-sm font-medium text-white">Try:</span>{examples.map(x => <button key={x} onClick={() => { setQuery(x); plan(x) }} className="min-h-11 rounded-lg px-1.5 text-left text-sm font-medium text-[#f1f7f1] underline-offset-4 hover:bg-[#15312d] hover:underline">{x}</button>)}</div>
+          </div>
+          <span className="absolute right-5 bottom-5 hidden items-center gap-2 rounded-lg bg-[#142d27]/90 px-3 py-2 text-sm font-semibold text-white md:flex"><Icon name="pin" size={16}/> Bengaluru, India</span>
+        </section>
+        <section className={`${panel} flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-5`}>
+          <div className="mr-1 flex min-h-11 items-center gap-2.5"><span className="grid size-8 place-items-center rounded-lg bg-wash text-brand"><Icon name="discover" size={17}/></span><h2 className="font-display text-base font-extrabold">Discover by mood</h2></div>
+          <div className="flex flex-wrap gap-2">{moods.map(m => <button key={m.name} aria-pressed={mood === m.name} onClick={() => { setMood(mood === m.name ? '' : m.name); setCat(mood === m.name ? '' : m.cat) }} className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-sm font-semibold ${mood === m.name ? 'border-brand bg-wash text-brand' : 'border-line bg-paper text-muted hover:bg-wash'}`}><Icon name={m.icon} size={16}/>{m.name}</button>)}</div>
+        </section>
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,2.1fr)_minmax(0,1fr)]">
+          <Section label="Nearby destinations" detail={cat ? `Showing ${cat.toLowerCase()} in Bengaluru · sample places` : 'Good places are closer than you think.'} action={<button className={textButton} onClick={() => { if (cat) { setCat(''); setMood(''); setAll(true) } else setAll(!all) }}>{all && !cat ? 'Show less' : 'View all'} <Icon name="arrow" size={16}/></button>}>
+            {(all || cat) && <div className="mb-3 flex flex-wrap items-center gap-2">{cat && <button className={secondary} onClick={() => { setCat(''); setMood('') }}>Clear filter <Icon name="x" size={15}/></button>}<select className={`${input} w-auto`} aria-label="Sort destinations" value={sort} onChange={e => setSort(e.target.value)}>{['Curated','Closest','Highest rated','Lowest cost'].map(s => <option key={s}>{s}</option>)}</select></div>}
+            {shown.length ? cards(shown) : <div className={`${panel} p-5 text-muted`}>No places match this filter in the demo collection.</div>}
+          </Section>
+          <div className="lg:pt-[74px]">{mapCard(shown.map(p => p.id), false, false, true)}</div>
+        </div>
+        <Section label="Explore by interest" detail="Follow whatever catches your curiosity.">{pills}{cat && <div className="mt-4">{cards(listed)}</div>}</Section>
+        <Section label="Trending trails" detail="Ready-made routes from the Bengaluru demo collection.">{trailCards(presets)}</Section>
+        <div className="grid gap-6 lg:grid-cols-2">
+          <Section label="Recently saved trails">{savedTrails.length ? trailCards(savedTrails.slice(0,2)) : <div className={`${panel} p-5`}><p className="text-muted">Save a trail to keep it close for another day.</p><button className={`${textButton} mt-2`} onClick={() => go('trails')}>Open My Trails <Icon name="arrow" size={16}/></button></div>}</Section>
+          <Section label="Picked for you" detail="Based on your saved interests and visited places.">{trailCards([presets[savedPlaces.includes(6) || profile.prefs.interests.includes('Photography') ? 1 : history.length ? 2 : 0]])}</Section>
+        </div>
+      </>}
+
+      {view === 'plan' && <div className="mx-auto max-w-[855px]">
+        {sectionHead('CURIOSITY TRAIL BUILDER', 'Make it yours.', 'A few choices help WAYPOINT suggest a route that fits your day. Bengaluru demo collection only.')}
+        <ol className="mb-5 grid grid-cols-3 gap-2">{['Start', 'Time & budget', 'Interests & mood'].map((s,i) => <li key={s} aria-current={step === i ? 'step' : undefined} className={`border-t-4 pt-2 text-sm font-semibold ${i <= step ? 'border-brand text-brand' : 'border-line text-muted'}`}><span>{i+1}. </span>{s}</li>)}</ol>
+        <div className={`${panel} space-y-5 p-5 sm:p-7`}>
+          {step === 0 && <><h2 className={title}>Where are you starting?</h2><label className="grid gap-2 font-semibold">Starting point<select className={input} value={draft.start} onChange={e => setDraft({ ...draft,start:e.target.value })}>{starts.map(s => <option key={s}>{s}</option>)}</select></label>
+            <fieldset><legend className="mb-2 font-semibold">Travel mode</legend><div className="flex flex-wrap gap-2">{['Walking','Cycling','Driving','Public Transport'].map(v => <button key={v} aria-pressed={draft.mode === v} className={`${secondary} ${draft.mode === v ? 'border-brand! bg-wash! text-brand!' : ''}`} onClick={() => setDraft({ ...draft,mode:v })}>{v}</button>)}</div></fieldset>
+            <fieldset><legend className="mb-2 font-semibold">Exploring with</legend><div className="flex gap-2">{['Solo','Group'].map(v => <button key={v} className={`${secondary} ${draft.group === v ? 'border-brand! bg-wash! text-brand!' : ''}`} aria-pressed={draft.group === v} onClick={() => setDraft({ ...draft,group:v })}>{v}</button>)}</div></fieldset>
+            <label className="grid gap-2 font-semibold">Anything else? <textarea className={`${input} min-h-24`} value={draft.note} placeholder="A one-hour walk with street art, under ₹300…" onChange={e => setDraft({ ...draft,note:e.target.value })}/></label></>}
+          {step === 1 && <><h2 className={title}>Set the pace.</h2>{([{label:'Available time', key:'duration', values:[60,120,180,240]}, {label:'Budget per person', key:'budget', values:[0,300,500,1000]}, {label:'Maximum travel distance', key:'distance', values:[1,3,5,10]}] as const).map(field => <fieldset key={field.key}><legend className="mb-2 font-semibold">{field.label}</legend><div className="flex flex-wrap gap-2">{[...new Set<number>([...field.values,draft[field.key]])].sort((a,b) => a-b).map(v => <button key={v} aria-pressed={draft[field.key] === v} className={`${secondary} ${draft[field.key] === v ? 'border-brand! bg-wash! text-brand!' : ''}`} onClick={() => setDraft({ ...draft,[field.key]:v })}>{field.key === 'budget' ? money(v) + (v === 1000 ? '+' : '') : field.key === 'duration' ? time(v) + (v === 240 ? '+' : '') : `${v} km`}</button>)}</div></fieldset>)}</>}
+          {step === 2 && <><h2 className={title}>What are you curious about?</h2><div className="grid grid-cols-2 gap-2 sm:grid-cols-3">{categories.map(c => <button key={c.name} aria-pressed={draft.interests.includes(c.name)} onClick={() => setDraft(toggleInterest(draft,c.name))} className={`${secondary} justify-start text-left ${draft.interests.includes(c.name) ? 'border-brand! bg-wash!' : ''}`}><span className={`grid size-8 shrink-0 place-items-center rounded-lg ${c.tone}`}><Icon name={c.icon} size={17}/></span>{c.name}</button>)}</div><fieldset><legend className="mb-2 font-semibold">Exploration mood</legend><div className="flex flex-wrap gap-2">{moods.map(m => <button key={m.name} aria-pressed={draft.mood === m.name} className={`${secondary} ${draft.mood === m.name ? 'border-brand! bg-wash! text-brand!' : ''}`} onClick={() => setDraft({ ...draft,mood:m.name })}><Icon name={m.icon} size={16}/>{m.name}</button>)}</div></fieldset></>}
+          <div className="flex flex-wrap justify-between gap-2 border-t border-line pt-4"><button className={secondary} onClick={() => step ? setStep(step-1) : go('discover')}><Icon name="back" size={17}/> Back</button><button className={primary} onClick={() => { if (step === 2) startGeneration(draft); else { if (step === 0 && draft.note.trim()) setDraft(readPrompt(draft.note,draft)); setStep(step+1) } }}>{step === 2 ? 'Generate my trail' : 'Continue'} <Icon name={step === 2 ? 'sparkle' : 'arrow'} size={18}/></button></div>
+        </div>
+      </div>}
+
+      {view === 'generate' && <div className={`${panel} mx-auto max-w-[680px] p-6 sm:p-10`}>
+        <div className="mb-5 grid place-items-center rounded-2xl bg-wash p-4 text-brand"><svg viewBox="0 0 340 100" className="h-26 w-full max-w-[360px]" aria-hidden="true"><path d="M12 67h315M12 33h315M55 5v90M112 5v90M178 5v90M242 5v90M305 5v90" fill="none" stroke="#c1d3f2" strokeWidth="2"/><path d="M36 71h52q12 0 12-12V46q0-12 12-12h59q12 0 12 12v16q0 12 12 12h34q12 0 12-12V32q0-12 12-12h51" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" strokeDasharray="8 6" className="animate-[route-draw_2.6s_ease-out_both]"/>{[[36,71],[183,54],[304,20]].map(([x,y]) => <circle key={x} cx={x} cy={y} r="7" fill="white" stroke="currentColor" strokeWidth="3"/>)}</svg></div>
+        <h1 className={title}>Connecting the stops</h1><p className="mt-2 text-muted">Simulated generation · Bengaluru sample places</p>
+        <progress className="my-4 h-2 w-full accent-brand" max={phases.length} value={phase+1} aria-label="Trail generation progress"/>
+        <ol aria-live="polite" className="space-y-3">{phases.map((p,i) => <li className={`flex items-center gap-2 ${i <= phase ? 'font-semibold text-brand' : 'text-muted'}`} key={p}><Icon name={i < phase ? 'check' : i === phase ? 'sparkle' : 'discover'} size={17}/>{p}</li>)}</ol>
+        <button className={`${secondary} mt-5`} onClick={() => { setGeneration(null); go('plan') }}>Cancel generation</button>
+      </div>}
+
+      {view === 'trails' && <>
+        {sectionHead('YOUR CURIOSITY TRAIL', trail.name, `${trail.prefs.mode} · ${trail.prefs.group === 'Group' ? 'Group outing' : 'Solo outing'} · ${trail.prefs.mood}. Route, hours, ratings and prices are demonstration estimates.`, <><button className={secondary} onClick={() => plan()}><Icon name="plus" size={17}/> New trail</button><button disabled={!trail.ids.length} className={primary} onClick={launch}><Icon name="navigation" size={17}/>{session.active ? 'Resume exploration' : 'Start exploration'}</button></>)}
+        <div className={`${panel} grid grid-cols-2 sm:grid-cols-4`}><Stat icon="clock" label="Estimated duration" value={time(stats.duration)}/><Stat icon="bag" label="Budget per person" value={money(stats.cost)}/><Stat icon="route" label="Estimated distance" value={`${stats.distance.toFixed(1)} km`}/><Stat icon="pin" label="Stops" value={trail.ids.length}/></div>
+        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+          <Section label="Your stops" action={<div className="flex flex-wrap gap-1"><button disabled={!trail.ids.length} className={secondary} onClick={() => openRemix()}><Icon name="shuffle" size={17}/> Remix</button><button disabled={!trail.ids.length && !isSavedTrail} aria-pressed={isSavedTrail} className={secondary} onClick={saveTrail}><Icon name="bookmark" filled={isSavedTrail} size={17}/>{isSavedTrail ? 'Saved' : 'Save trail'}</button><button disabled={!trail.ids.length} className={iconButton} onClick={() => setModal('share')} aria-label="Share trail"><Icon name="share" size={17}/></button></div>}>
+            {!trail.ids.length && <div className={`${panel} p-5`}><p className="mb-3 text-muted">This trail has no stops. Discover somewhere new or generate a fresh route.</p><button className={primary} onClick={() => plan()}>Plan a trail</button></div>}
+            <ol className="space-y-3">{trail.ids.map((id,i) => { const p = place(id), done = session.visited.includes(id); return <li className={`${panel} p-4`} key={id}><div className="flex items-start gap-3"><Photo id={id} className="size-[64px] shrink-0 rounded-xl sm:size-[84px]"/><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="grid size-6 place-items-center rounded-full bg-wash text-xs font-bold text-brand">{done ? <Icon name="check" size={14}/> : i+1}</span><h3 className="font-display text-lg font-extrabold">{p.name}</h3></div><p className="mt-1 text-sm leading-5 text-muted">{p.category} · {money(p.cost)} · {time(p.duration)} on site</p><p className="mt-1 text-sm leading-5 text-muted">{stats.legs[i].toFixed(1)} km {i ? 'from previous stop' : 'from start'} · {p.hours}</p></div></div>
+              <p className="mt-3 leading-6">{p.activity}</p><div className="mt-2 rounded-xl bg-wash p-3 leading-6 text-brand"><strong>Why it’s here: </strong>{trail.prefs.interests.some(c => matchesCategory(p,c)) ? `It matches your ${p.category.toLowerCase()} interests` : `It adds ${p.category.toLowerCase()} to the route`}, with {p.cost ? `${money(p.cost)} estimated spend` : 'no estimated entry cost'}.</div>
+              <div className="mt-2 flex flex-wrap items-center gap-1"><button className={textButton} onClick={() => setDetail(id)}>Details</button><button className={textButton} onClick={() => openRemix(id)}>Replace</button><button className={textButton} onClick={() => mark(id,true)} aria-pressed={done}>{done ? 'Visited' : 'Mark visited'}</button><button className={iconButton} onClick={() => savePlace(id)} aria-label={`${savedPlaces.includes(id) ? 'Unsave' : 'Save'} ${p.name}`} aria-pressed={savedPlaces.includes(id)}><Icon name="bookmark" filled={savedPlaces.includes(id)} size={16}/></button><button className={iconButton} disabled={!i} onClick={() => move(id,-1)} aria-label={`Move ${p.name} earlier`}><span className="rotate-180"><Icon name="down" size={16}/></span></button><button className={iconButton} disabled={i === trail.ids.length-1} onClick={() => move(id,1)} aria-label={`Move ${p.name} later`}><Icon name="down" size={16}/></button><button className={iconButton} onClick={() => removePlace(id)} aria-label={`Remove ${p.name}`}><Icon name="x" size={16}/></button></div>
+            </li> })}</ol>
+          </Section>
+          <aside className="space-y-4 lg:sticky lg:top-24">{mapCard(trail.ids)}<div className={`${panel} p-4`}><h2 className="font-display text-base font-extrabold">At your own pace</h2><p className="mt-1 leading-6 text-muted">Change the order, replace a stop, or switch to the scenic route. The distance and duration estimates update with your choices.</p></div></aside>
+        </div>
+        <Section label="Saved trails">{savedTrails.length ? trailCards(savedTrails) : <p className="text-muted">No saved trails yet.</p>}</Section>
+      </>}
+
+      {view === 'map' && <>
+        {sectionHead('EXPLORE MAP', 'Bengaluru, mapped out.', 'Select a numbered marker to see its stop. Streets, location and ETA are illustrative, not live navigation.', <><button className={secondary} aria-pressed={mapList} onClick={() => setMapList(!mapList)}><Icon name={mapList ? 'map' : 'list'} size={18}/>{mapList ? 'Map view' : 'List view'}</button><button className={primary} onClick={() => go('trails')}>Open trail <Icon name="arrow" size={17}/></button></>)}
+        <div className={`grid items-start gap-5 ${!mapList ? 'lg:grid-cols-[minmax(0,2.1fr)_minmax(0,1fr)]' : ''}`}>
+          {!mapList && mapCard(trail.ids, true)}
+          <aside className={`${panel} space-y-4 p-5`}>
+            <h2 className={title}>Route options</h2><div className="flex flex-wrap gap-2">{[false,true].map(s => <button key={String(s)} aria-pressed={scenic === s} onClick={() => setScenic(s)} className={`${secondary} ${scenic === s ? 'border-brand! bg-wash!' : ''}`}>{s ? 'Scenic detour' : 'Direct route'}</button>)}</div>
+            <p className="text-muted">{stats.distance.toFixed(1)} km · {time(stats.travel)} travel ETA · {trail.prefs.mode}</p>
+            {trail.ids.length ? <ol className="space-y-2">{trail.ids.map((id,i) => <li key={id}><button className={`${secondary} w-full justify-start text-left ${selected === id ? 'border-brand! bg-wash!' : ''}`} aria-pressed={selected === id} onClick={() => mapList ? setDetail(id) : setSelected(id)}><span className="grid size-6 shrink-0 place-items-center rounded-full bg-brand text-xs text-white">{i+1}</span><span className="flex-1">{place(id).name}</span><span className="text-sm text-muted">{stats.legs[i].toFixed(1)} km</span></button></li>)}</ol> : <p className="text-muted">Add stops to your trail to see a route.</p>}
+          </aside>
+        </div>
+      </>}
+
+      {view === 'live' && <>
+        {sectionHead('LIVE EXPLORATION · SIMULATED', session.paused ? 'Exploration paused' : current?.name || 'You’ve reached the end.', `${trail.name} · ${trail.ids.filter(id => session.visited.includes(id)).length} of ${trail.ids.length} stops visited${session.skipped.length ? ` · ${session.skipped.length} skipped` : ''}`, <><button className={secondary} onClick={() => setSession(s => ({ ...s, paused:!s.paused }))}><Icon name={session.paused ? 'play' : 'pause'} size={17}/>{session.paused ? 'Resume' : 'Pause'}</button><button className={secondary} onClick={() => setModal('end')}>End exploration</button></>)}
+        <div className={`${panel} p-4`}><div className="flex items-center justify-between"><span className="font-semibold">Trail progress</span><span className="font-bold text-brand">{progress}%</span></div><progress className="mt-2 h-2 w-full accent-brand" value={progress} max={100} aria-label="Trail progress"/></div>
+        <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+          {mapCard(remaining, true, true)}
+          <div className="space-y-4">
+          {current && <div className={`${panel} p-5`}><div className="flex items-start gap-3"><Photo key={current.id} id={current.id} className="size-16 rounded-xl"/><div><h2 className={title}>{current.name}</h2><p className="mt-1 text-muted">{statusLabel(current)} · {current.hours}</p></div></div>
+          <div className="mt-4 grid grid-cols-2 gap-2 rounded-xl bg-paper"><Stat icon="clock" label="Demo ETA" value={time(Math.ceil((liveStats.legs[0] || 0) * (liveStats.travel / (liveStats.distance || 1))))}/><Stat icon="route" label="Distance remaining" value={`${liveStats.distance.toFixed(1)} km`}/></div>
+          <p className="mt-4 leading-6"><strong>Demo directions:</strong> Follow the highlighted route toward {current.area}, then look for {current.name}. Check real directions before travelling.</p>
+          <div className="mt-4 flex flex-wrap gap-2"><button className={primary} disabled={session.paused} onClick={() => mark(current.id)}><Icon name="check" size={16}/> Complete stop</button><button className={secondary} disabled={session.paused} onClick={() => removePlace(current.id,true)}>Skip</button><button className={secondary} disabled={session.paused} onClick={() => openRemix(current.id)}>Replace</button></div>
+          {upcoming && <p className="mt-4 border-t border-line pt-3 text-muted"><strong className="text-ink">Next:</strong> {upcoming.name}</p>}</div>}
+          {!current && <div className={`${panel} p-5`}><h2 className={title}>No stops left</h2><p className="my-3 text-muted">Finish your outing to keep a record of your visited stops.</p><button className={primary} onClick={finish}>Finish and open Journal <Icon name="arrow" size={17}/></button></div>}
+          {session.skipped.length > 0 && current && <button className={secondary} onClick={() => openRemix(current.id,remixReasons[3])}><Icon name="shuffle" size={17}/> Adapt the remaining route</button>}
+          <div className={`${panel} p-5`}><div className="flex items-center gap-2 font-display text-lg font-extrabold text-brand"><Icon name="camera" size={20}/> Discovery challenge</div><p className="my-3 text-muted">Find an interesting architectural or natural detail. Complete the challenge to add a sample photograph to your journal.</p><button className={secondary} disabled={session.challenge || session.paused} onClick={() => { const id = current?.id ?? session.visited[0] ?? 1; setSession(s => ({ ...s,challenge:true,photos:[...new Set([...s.photos,id])] })); notify('Challenge complete. Sample photo added.') }}><Icon name="check" size={16}/>{session.challenge ? 'Challenge completed' : 'Complete challenge'}</button></div>
+          </div>
+        </div>
+      </>}
+
+      {view === 'journal' && <>
+        {sectionHead('DISCOVERY JOURNAL', 'The places you’ve been.', 'A record of your explorations, favourite places and small discoveries. Everything stays in this browser.')}
+        <div className={`${panel} grid grid-cols-2 sm:grid-cols-4`}><Stat icon="route" label="Outings recorded" value={history.length}/><Stat icon="pin" label="Unique places visited" value={new Set(history.flatMap(h => h.visited)).size}/><Stat icon="bookmark" label="Places saved" value={savedPlaces.length}/><Stat icon="trophy" label="Challenges completed" value={history.filter(h => h.challenge).length}/></div>
+        <div className="grid gap-5 lg:grid-cols-2"><Section label="Exploration timeline">{history.length ? <ol className="space-y-3">{history.map((h,i) => <li key={`${h.date}-${i}`} className={`${panel} p-4`}><h3 className="font-display text-lg font-extrabold">{h.trail.name}</h3><p className="my-1 text-muted">{new Date(h.date).toLocaleDateString('en-IN',{dateStyle:'medium'})} · {h.visited.length} visited {h.challenge ? '· Challenge completed' : ''}</p><div className="flex flex-wrap gap-2">{h.visited.map(id => <button className={textButton} key={id} onClick={() => setDetail(id)}>{place(id).name}</button>)}</div>{h.photos.length > 0 && <div className="mt-2 flex flex-wrap gap-2">{h.photos.map(id => <Photo key={id} id={id} alt={`Sample journal photograph for ${place(id).name}`} className="size-20 rounded-xl"/>)}</div>}</li>)}</ol> : <div className={`${panel} p-5`}><p className="mb-3 text-muted">Your first outing will appear here after you visit a stop and end your exploration.</p><button className={primary} onClick={() => go('trails')}>Open My Trails</button></div>}</Section>
+          <Section label="History map">{mapCard([...new Set(history.flatMap(h => h.visited))], true)}</Section></div>
+        <Section label="Saved destinations">{savedPlaces.length ? cards(savedPlaces.map(place)) : <p className="text-muted">Bookmark a destination to revisit it here.</p>}</Section>
+        <Section label="Milestones & favourites"><div className={`${panel} space-y-2 p-5`}><p><strong>{history.some(h => h.visited.length) ? 'First steps unlocked' : 'First steps'}</strong> — visit a place and log your first outing.</p><p><strong>{history.some(h => h.challenge) ? 'Curious eye unlocked' : 'Curious eye'}</strong> — complete a discovery challenge.</p><p className="text-muted">Favourite categories: {[...new Set([...savedPlaces,...history.flatMap(h => h.visited)].map(id => place(id).category))].join(', ') || 'Save or visit places to reveal favourites.'}</p></div></Section>
+      </>}
+
+      {view === 'profile' && <>
+        {sectionHead('PROFILE & PREFERENCES', 'Make WAYPOINT yours.', 'Update your defaults for future trails. This demo has no account, and settings are stored only in this browser.')}
+        <div className="grid gap-5 lg:grid-cols-2"><section className={`${panel} space-y-4 p-5`}><div className="flex items-center gap-3"><span className="grid size-14 place-items-center rounded-full bg-wash font-bold text-brand">{profileInitials}</span><h2 className={title}>Your profile</h2></div><label className="grid gap-2 font-semibold">Display name<input className={input} maxLength={50} value={profile.name} onChange={e => setProfile({ ...profile,name:e.target.value })}/></label><label className="grid gap-2 font-semibold">Default budget per person<select className={input} value={profile.prefs.budget} onChange={e => setProfile({ ...profile,prefs:{ ...profile.prefs,budget:+e.target.value } })}>{[0,300,500,1000].map(v => <option key={v} value={v}>{money(v)}</option>)}</select></label><label className="grid gap-2 font-semibold">Preferred travel mode<select className={input} value={profile.prefs.mode} onChange={e => setProfile({ ...profile,prefs:{ ...profile.prefs,mode:e.target.value } })}>{['Walking','Cycling','Driving','Public Transport'].map(v => <option key={v}>{v}</option>)}</select></label></section>
+        <section className={`${panel} space-y-3 p-5`}><h2 className={title}>Experience settings</h2>{([{ key:'reminders', name:'Discovery reminders', description:'Show a reminder in the app; no push notifications are sent.' },{ key:'sharing',name:'Include name in shared trail text',description:'Your name is added to copied text, never to the link.' },{ key:'largeMap',name:'Larger maps',description:'Increase the height of compact map previews.' }] as const).map(setting => <label className="flex min-h-11 items-start gap-3 rounded-xl border border-line p-3" key={setting.key}><input type="checkbox" className="mt-1 size-5 shrink-0 accent-brand" checked={profile[setting.key]} onChange={e => setProfile({ ...profile,[setting.key]:e.target.checked })}/><span><strong className="block">{setting.name}</strong><span className="mt-1 block text-muted">{setting.description}</span></span></label>)}</section></div>
+        <Section label="Preferred interests"><div className="flex flex-wrap gap-2">{categories.map(c => <button key={c.name} aria-pressed={profile.prefs.interests.includes(c.name)} className={`${secondary} ${profile.prefs.interests.includes(c.name) ? 'border-brand! bg-wash!' : ''}`} onClick={() => setProfile({ ...profile,prefs:toggleInterest(profile.prefs,c.name) })}><Icon name={c.icon} size={17}/>{c.name}</button>)}</div></Section>
+        <Section label="Saved trails">{savedTrails.length ? trailCards(savedTrails) : <p className="text-muted">No saved trails yet.</p>}</Section>
+      </>}
+      <footer className="border-t border-line py-4 text-sm text-muted"><strong className="mr-2 text-ink">WAYPOINT</strong> Bengaluru demo · Sample photography, place data, routes and simulated AI. {profile.reminders && <span className="font-semibold text-brand">Reminder: pick a trail for your next free afternoon.</span>}</footer>
+    </main>
+
+    <nav aria-label="Mobile navigation" className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-white px-1 pb-[env(safe-area-inset-bottom)] md:hidden">{navigation.map(n => <button key={n.id} aria-current={navActive === n.id ? 'page' : undefined} onClick={() => go(n.id)} className={`flex min-h-[61px] min-w-0 flex-col items-center justify-center gap-1 rounded-lg px-0.5 text-sm font-semibold ${navActive === n.id ? 'bg-wash text-brand' : 'text-muted'}`}><Icon name={n.icon} size={18}/>{n.short}</button>)}</nav>
+    {toast && <div role="status" className="fixed bottom-35 left-4 z-40 max-w-[calc(100%-2rem)] rounded-xl bg-ink px-4 py-3 text-white shadow-lg md:bottom-6">{toast}</div>}
+    <button ref={chatToggle} aria-label={chat ? 'Close WAYPOINT AI' : 'Open WAYPOINT AI'} aria-expanded={chat} onClick={() => setChat(!chat)} className="fixed right-4 bottom-[76px] z-40 inline-flex min-h-[48px] items-center gap-2 rounded-full bg-brand px-4 font-bold text-white shadow-[0_5px_20px_#173f7770] hover:bg-[#123c81] md:right-6 md:bottom-6"><Icon name={chat ? 'x' : 'sparkle'} size={19}/>{chat ? 'Close' : 'WAYPOINT AI'}</button>
+    {chat && <aside aria-label="WAYPOINT AI assistant" onKeyDown={e => { if (e.key === 'Escape') { setChat(false); chatToggle.current?.focus() } }} className={`${panel} fixed right-4 bottom-[134px] z-40 flex max-h-[calc(100dvh-155px)] w-[min(390px,calc(100%-2rem))] flex-col overflow-hidden shadow-2xl md:right-6 md:bottom-21`}>
+      <div className="flex items-center gap-3 border-b border-line p-4"><span className="grid size-10 place-items-center rounded-xl bg-wash text-brand"><Icon name="sparkle"/></span><div><h2 className="font-display text-lg font-extrabold">WAYPOINT AI</h2><p className="text-sm text-muted">Simulated assistant · Bengaluru</p></div></div>
+      <div ref={chatLog} aria-live="polite" className="min-h-0 space-y-3 overflow-auto bg-paper p-4">{messages.map((m,i) => <div key={i} className={`max-w-[93%] rounded-xl p-3 leading-6 ${m.user ? 'ml-auto bg-brand text-white' : 'border border-line bg-white text-ink'}`}><p>{m.text}</p>{!m.user && (m.action || m.id) && <button className={textButton} onClick={() => { setChat(false); if (m.action === 'plan') plan(m.query); else if (m.action === 'remix') openRemix(m.id,m.reason); else if (m.action === 'map') go('map'); else if (m.id) setDetail(m.id) }}>{m.action === 'plan' ? 'Open planner' : m.action === 'remix' ? 'Compare replacements' : m.action === 'map' ? 'View route' : 'View destination'} <Icon name="arrow" size={16}/></button>}</div>)}</div>
+      {messages.length < 3 && <div className="flex flex-wrap gap-1 border-t border-line px-3 pt-2">{['Plan an hour under ₹500','Find somewhere peaceful','Replace the second stop'].map(p => <button key={p} onClick={() => send(p)} className={textButton}>{p}</button>)}</div>}
+      <form className="flex gap-2 p-3" onSubmit={e => { e.preventDefault(); send(chatInput) }}><input ref={chatField} className={input} aria-label="Ask WAYPOINT AI" placeholder="Ask about your exploration…" value={chatInput} onChange={e => setChatInput(e.target.value)}/><button className={primary} disabled={!chatInput.trim()} aria-label="Send message"><Icon name="arrow" size={18}/></button></form>
+    </aside>}
+
+    {detail !== null && (() => { const p = place(detail); return <Modal title={p.name} onClose={() => setDetail(null)}>
+      <Photo key={p.id} id={p.id} alt={`Editorial sample illustration of ${p.name}`} className="h-56 w-full rounded-2xl sm:h-64"/>
+      <div className="mt-4 flex flex-wrap gap-2"><span className="rounded-lg bg-wash px-2 py-1 font-semibold text-brand">{p.category}</span><span className="rounded-lg bg-paper px-2 py-1 font-semibold">{p.rating} / 5 · {p.reviews} sample reviews</span></div>
+      <p className="mt-3 leading-6">{p.desc}</p><p className="mt-2 leading-6 text-muted">{p.area} · {p.km} km from city centre · {money(p.cost)} estimated spend</p><p className="mt-1 leading-6 text-muted">{statusLabel(p)}: {p.hours} (demo)</p>
+      <div className="mt-4 space-y-2 rounded-xl bg-paper p-4 leading-6"><p><strong>What to do:</strong> {p.activity}</p><p><strong>Accessibility:</strong> {p.access} Details are illustrative.</p><p><strong>Sample review:</strong> “Worth slowing down for. I noticed details I usually walk right past.”</p></div>
+      <h3 className="mt-4 font-display text-lg font-extrabold">Nearby alternatives</h3><div className="flex flex-wrap gap-2">{places.filter(q => q.id !== p.id).sort((a,b) => Math.hypot(a.point[0]-p.point[0],a.point[1]-p.point[1]) - Math.hypot(b.point[0]-p.point[0],b.point[1]-p.point[1])).slice(0,2).map(q => <button className={textButton} key={q.id} onClick={() => setDetail(q.id)}>{q.name} <Icon name="chevron" size={15}/></button>)}</div>
+      <div className="mt-4 flex flex-wrap gap-2"><button className={primary} disabled={trail.ids.includes(p.id)} onClick={() => addPlace(p.id)}><Icon name={trail.ids.includes(p.id) ? 'check' : 'plus'} size={17}/>{trail.ids.includes(p.id) ? 'On your trail' : 'Add to trail'}</button><button className={secondary} aria-pressed={savedPlaces.includes(p.id)} onClick={() => savePlace(p.id)}><Icon name="bookmark" filled={savedPlaces.includes(p.id)} size={17}/>{savedPlaces.includes(p.id) ? 'Saved' : 'Save'}</button><button className={secondary} onClick={() => { addPlace(p.id); setDetail(null); setMapList(false); go('map'); setSelected(p.id) }}><Icon name="navigation" size={17}/> Navigate on demo map</button></div>
+    </Modal> })()}
+
+    {modal === 'location' && <Modal title="Choose a starting point" onClose={() => setModal(null)}><p className="mb-4 text-muted">This demo covers central Bengaluru. The starting point is used for new trails.</p><div className="grid gap-2">{starts.map(start => <button key={start} aria-pressed={profile.prefs.start === start} className={`${secondary} justify-start ${profile.prefs.start === start ? 'border-brand! bg-wash!' : ''}`} onClick={() => { setProfile({ ...profile,prefs:{ ...profile.prefs,start } }); setDraft(d => ({ ...d,start })); setModal(null); notify('Default starting point updated.') }}><Icon name={profile.prefs.start === start ? 'check' : 'pin'} size={17}/>{start}</button>)}</div></Modal>}
+    {modal === 'share' && <Modal title="Share your trail" onClose={() => setModal(null)}><p className="mb-3 text-muted">Share a link to this demo itinerary. Only the trail name and stop list are in the link.</p><label className="grid gap-2 font-semibold">Trail link<input className={input} readOnly value={shareLink} onFocus={e => e.currentTarget.select()}/></label><button className={`${primary} mt-4`} onClick={async () => { try { await navigator.clipboard.writeText(profile.sharing ? `${profile.name} shared ${trail.name}: ${shareLink}` : shareLink); setModal(null); notify('Trail link copied.') } catch { notify('Could not copy automatically. Select the link and copy it manually.') } }}>Copy link</button></Modal>}
+    {modal === 'end' && <Modal title="End this exploration?" onClose={() => setModal(null)}><p className="mb-4 leading-6 text-muted">Any visited stops and challenge photos will be added to your Journal. Unvisited stops remain on your trail.</p><div className="flex flex-wrap gap-2"><button className={secondary} onClick={() => setModal(null)}>Keep exploring</button><button className={primary} onClick={finish}>End exploration</button></div></Modal>}
+    {modal === 'remix' && (() => {
+      const prev = replace ? place(replace) : undefined
+      const options = places.filter(p => !trail.ids.includes(p.id)).map(p => {
+        const ids = replace ? trail.ids.map(id => id === replace ? p.id : id) : [...trail.ids,p.id]
+        return { p, ids, info:routeStats(ids,trail.prefs,scenic) }
+      }).sort((a,b) => reason === remixReasons[2] ? a.info.cost-b.info.cost || a.info.distance-b.info.distance : reason === remixReasons[1] ? a.info.duration-b.info.duration : reason === remixReasons[4] ? Number(matchesCategory(b.p,remixInterest))-Number(matchesCategory(a.p,remixInterest)) || a.info.distance-b.info.distance : a.info.distance-b.info.distance)
+      return <Modal title="Remix your trail" onClose={() => setModal(null)}>
+        <p className="mb-4 leading-6 text-muted">Compare demo alternatives and apply only the changes you want. The map and estimates will update together.</p>
+        <div className="grid gap-3 sm:grid-cols-2"><label className="grid gap-2 font-semibold">Change a stop<select className={input} value={replace ?? ''} onChange={e => setReplace(e.target.value ? +e.target.value : undefined)}><option value="">Add a new stop</option>{trail.ids.filter(id => !session.visited.includes(id)).map(id => <option value={id} key={id}>{place(id).name}</option>)}</select></label><label className="grid gap-2 font-semibold">What changed?<select className={input} value={reason} onChange={e => setReason(e.target.value)}>{remixReasons.map(r => <option key={r}>{r}</option>)}</select></label></div>
+        {reason === remixReasons[4] && <label className="mt-3 grid gap-2 font-semibold">New interest<select className={input} value={remixInterest} onChange={e => setRemixInterest(e.target.value)}>{categories.map(c => <option key={c.name}>{c.name}</option>)}</select></label>}
+        <p className="mt-4 rounded-xl bg-paper p-3 text-muted">Current route: {time(stats.duration)} · {money(stats.cost)} · {stats.distance.toFixed(1)} km{prev ? ` · Replacing ${prev.name}` : ''}</p>
+        <div className="my-4 space-y-2">{options.slice(0,3).map(({p, ids,info}) => { const diff = info.duration-stats.duration; return <div key={p.id} className="flex flex-wrap items-start gap-3 rounded-xl border border-line p-3"><Photo id={p.id} className="size-14 rounded-xl"/><div className="min-w-[145px] flex-1"><h3 className="font-display text-base font-extrabold">{p.name}</h3><p className="text-muted">{p.category} · {money(p.cost)} at stop</p><p className="mt-1 text-sm font-semibold text-brand">Route: {time(info.duration)}{diff ? ` (${diff > 0 ? '+' : '−'}${Math.abs(diff)} min)` : ''} · {money(info.cost)} · {info.distance.toFixed(1)} km</p></div><button className={secondary} onClick={() => { storeTrail({ ...trail, ids, prefs:reason === remixReasons[4] && !trail.prefs.interests.includes(remixInterest) ? { ...trail.prefs, interests: [...trail.prefs.interests,remixInterest] } : trail.prefs }); setSelected(p.id); setModal(null); notify(`${prev ? 'Replaced the stop with' : 'Added'} ${p.name}. Route and estimates updated.`) }}>Accept</button></div> })}{!options.length && <p className="text-muted">All demo locations are already on this route.</p>}</div>
+        <div className="flex flex-wrap gap-2"><button className={secondary} onClick={() => setModal(null)}>Keep current trail</button>{replace && (reason === remixReasons[1] || reason === remixReasons[2] || reason === remixReasons[0]) && <button className={secondary} onClick={() => { removePlace(replace,view === 'live'); setModal(null) }}>Remove this stop instead</button>}</div>
+      </Modal>
+    })()}
+  </div>
 }
