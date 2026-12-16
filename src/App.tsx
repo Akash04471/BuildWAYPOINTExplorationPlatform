@@ -385,17 +385,17 @@ export default function App() {
     setMessages(prev => [...prev, { text: q, user: true }, response]); setChatInput('')
   }
 
-  const statusLabel = (p: Place) => p.id === 5 ? 'Limited hours' : 'Typical hours'
+  const statusLabel = (p: Place) => p.hours === "Not listed" ? "Hours not listed" : "Hours listed by OpenStreetMap"
   const cards = (items: Place[]) => <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3">{items.map(p => <PlaceCard key={p.id} p={p} saved={savedPlaces.includes(p.id)} onSave={() => savePlace(p.id)} onOpen={() => setDetail(p.id)} />)}</div>
   const sectionHead = (eyebrow: string, name: string, description: string, actions?: ReactNode) => <div className="mb-6 flex flex-wrap items-end justify-between gap-4"><div><p className="mb-2 text-sm font-bold text-brand">{eyebrow}</p><h1 className="font-display text-3xl leading-tight font-extrabold tracking-[-.04em] sm:text-[40px]">{name}</h1><p className="mt-2 max-w-[65ch] leading-6 text-muted">{description}</p></div>{actions && <div className="flex flex-wrap gap-2">{actions}</div>}</div>
   const toggleInterest = (prefs: Prefs, interest: string) => ({ ...prefs, interests: prefs.interests.includes(interest) ? prefs.interests.filter(i => i !== interest) : [...prefs.interests,interest] })
   const pills = <div className="flex flex-wrap gap-2">{categories.map(c => <button key={c.name} aria-pressed={cat === c.name} className={`inline-flex min-h-11 items-center gap-2 rounded-full border px-3 font-semibold ${cat === c.name ? 'border-brand bg-wash text-brand' : 'border-line bg-white hover:bg-wash'}`} onClick={() => { setCat(cat === c.name ? '' : c.name); setMood('') }}><span className={`grid size-7 place-items-center rounded-full ${c.tone}`}><Icon name={c.icon} size={15}/></span>{c.name}</button>)}</div>
 
   function mapCard(ids: number[], large = false, active = false, preview = false) {
-    const p = selected && ids.includes(selected) ? place(selected) : undefined
+    const p = selected && ids.includes(selected) ? livePlaces.find(item => item.id === selected) : undefined
     return <div className={`${panel} overflow-hidden`}>
-      {!large && <div className="flex min-h-[63px] items-center justify-between gap-2 px-4"><div className="flex items-center gap-2.5"><span className="grid size-9 place-items-center rounded-xl bg-wash text-brand"><Icon name="map" size={18}/></span><div><h3 className="font-display text-base font-extrabold">{preview ? 'Around you' : 'Route preview'}</h3><p className="text-sm text-muted">{preview ? 'Central Bengaluru' : trail.prefs.start}</p></div></div><button className="grid size-11 place-items-center rounded-lg text-brand hover:bg-wash" aria-label="Open full map" onClick={() => go('map')}><Icon name="expand" size={17}/></button></div>}
-      <TrailMap ids={ids} selected={selected} onSelect={setSelected} roomy={large || profile.largeMap} scenic={scenic} live={active} startPoint={preview ? undefined : active ? liveOrigin : origins[Math.max(0,starts.indexOf(trail.prefs.start))]} />
+      {!large && <div className="flex min-h-[63px] items-center justify-between gap-2 px-4"><div className="flex items-center gap-2.5"><span className="grid size-9 place-items-center rounded-xl bg-wash text-brand"><Icon name="map" size={18}/></span><div><h3 className="font-display text-base font-extrabold">{preview ? 'Around you' : 'Route preview'}</h3><p className="text-sm text-muted">{preview ? origin.label : trail.prefs.start}</p></div></div><button className="grid size-11 place-items-center rounded-lg text-brand hover:bg-wash" aria-label="Open full map" onClick={() => go('map')}><Icon name="expand" size={17}/></button></div>}
+      <TrailMap ids={ids} selected={selected} onSelect={setSelected} roomy={large || profile.largeMap} scenic={scenic} live={active} center={active ? liveOrigin : origin} routeCoordinates={matchingRoute?.coordinates || []} />
       {p && <div className="flex flex-wrap items-center gap-3 border-t border-line p-3"><Photo key={p.id} id={p.id} className="size-12 rounded-lg"/><div className="min-w-0 flex-1"><strong>{p.name}</strong><p className="text-sm text-muted">{p.category} · {money(p.cost)}</p></div><button className={textButton} onClick={() => setDetail(p.id)}>Details <Icon name="chevron" size={16}/></button>{preview && <button className={textButton} onClick={() => setSelected(undefined)}>Clear</button>}</div>}
       {!p && preview && <button className="flex min-h-11 w-full items-center justify-between gap-2 border-t border-line px-4 py-2 text-sm font-bold text-brand hover:bg-wash" onClick={() => go('map')}>Explore the map <Icon name="arrow" size={17}/></button>}
     </div>
@@ -406,7 +406,12 @@ export default function App() {
   }
 
   const searchTerm = placeSearch.trim().toLocaleLowerCase()
-  const listed = places.filter(p => (!cat || matchesCategory(p,cat)) && (!searchTerm || [p.name,p.category,p.area,p.desc].join(' ').toLocaleLowerCase().includes(searchTerm))).sort((a,b) => sort === 'Closest' ? a.km-b.km : sort === 'Highest rated' ? +b.rating-+a.rating : sort === 'Lowest cost' ? a.cost-b.cost : 0)
+  const listed = livePlaces.filter(p => (!cat || matchesCategory(p,cat)) && (!searchTerm || [p.name,p.category,p.area,p.desc].join(' ').toLocaleLowerCase().includes(searchTerm))).sort((a,b) => {
+    if (sort === 'Closest') return a.km - b.km
+    if (sort === 'Shortest visit') return a.duration - b.duration
+    if (sort === 'Lowest listed cost') return (a.cost ?? Number.POSITIVE_INFINITY) - (b.cost ?? Number.POSITIVE_INFINITY)
+    return a.name.localeCompare(b.name)
+  })
   const shown = all || cat || searchTerm ? listed : listed.slice(0,3)
   const navActive = view === 'live' || view === 'generate' ? 'trails' : view === 'plan' ? 'discover' : view
   const profileInitials = profile.name.trim().split(/\s+/).slice(0,2).map(n => n[0]).join('').toUpperCase() || 'WP'
@@ -448,7 +453,7 @@ export default function App() {
               <label className="relative block"><span className="sr-only">Search nearby destinations</span><span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-muted"><Icon name="discover" size={17}/></span><input className={`${input} pl-10`} type="search" value={placeSearch} onChange={e => setPlaceSearch(e.target.value)} placeholder="Search places, interests or neighbourhoods…" /></label>
               <div className="flex flex-wrap items-center gap-2">
                 {(cat || placeSearch) && <button className={secondary} onClick={() => { setCat(''); setMood(''); setPlaceSearch('') }}>Clear filters <Icon name="x" size={15}/></button>}
-                {(all || cat || placeSearch.trim()) && <select className={`${input} w-auto flex-1 sm:flex-none`} aria-label="Sort destinations" value={sort} onChange={e => setSort(e.target.value)}>{['Curated','Closest','Highest rated','Lowest cost'].map(s => <option key={s}>{s}</option>)}</select>}
+                {(all || cat || placeSearch.trim()) && <select className={`${input} w-auto flex-1 sm:flex-none`} aria-label="Sort destinations" value={sort} onChange={e => setSort(e.target.value)}>{['Name A–Z','Closest','Shortest visit','Lowest listed cost'].map(s => <option key={s}>{s}</option>)}</select>}
               </div>
             </div>
             {(cat || placeSearch.trim()) && <p className="mb-3 text-sm text-muted" aria-live="polite">{listed.length} matching {listed.length === 1 ? 'place' : 'places'} in the Bengaluru demo collection.</p>}
@@ -457,10 +462,9 @@ export default function App() {
           <div className="lg:pt-[74px]">{mapCard(shown.map(p => p.id), false, false, true)}</div>
         </div>
         <Section label="Explore by interest" detail="Follow whatever catches your curiosity.">{pills}{cat && <div className="mt-4">{cards(listed)}</div>}</Section>
-        <Section label="Trending trails" detail="Ready-made routes from the Bengaluru demo collection.">{trailCards(presets)}</Section>
         <div className="grid gap-6 lg:grid-cols-2">
-          <Section label="Recently saved trails">{savedTrails.length ? trailCards(savedTrails.slice(0,2)) : <div className={`${panel} p-5`}><p className="text-muted">Save a trail to keep it close for another day.</p><button className={`${textButton} mt-2`} onClick={() => go('trails')}>Open My Trails <Icon name="arrow" size={16}/></button></div>}</Section>
-          <Section label="Picked for you" detail="Based on your saved interests and visited places.">{trailCards([presets[savedPlaces.includes(6) || profile.prefs.interests.includes('Photography') ? 1 : history.length ? 2 : 0]])}</Section>
+          <Section label="Recently saved trails">{savedTrails.length ? trailCards(savedTrails.filter(t => t.ids.every(id => validIds.has(id))).slice(0,2)) : <p className="text-muted">Save a trail to keep it close for another day.</p>}</Section>
+          <Section label="Saved destinations">{savedPlaces.length ? cards(livePlaces.filter(p => savedPlaces.includes(p.id))) : <p className="text-muted">Bookmark a live destination to keep it here.</p>}</Section>
         </div>
       </>}
 
@@ -580,7 +584,7 @@ export default function App() {
       const options = places.filter(p => !trail.ids.includes(p.id)).map(p => {
         const ids = replace ? trail.ids.map(id => id === replace ? p.id : id) : [...trail.ids,p.id]
         return { p, ids, info:routeStats(ids,trail.prefs,scenic) }
-      }).sort((a,b) => reason === remixReasons[2] ? a.info.cost-b.info.cost || a.info.distance-b.info.distance : reason === remixReasons[1] ? a.info.duration-b.info.duration : reason === remixReasons[4] ? Number(matchesCategory(b.p,remixInterest))-Number(matchesCategory(a.p,remixInterest)) || a.info.distance-b.info.distance : a.info.distance-b.info.distance)
+      }).sort((a,b) => reason === remixReasons[2] ? (a.info.cost ?? Number.POSITIVE_INFINITY)-(b.info.cost ?? Number.POSITIVE_INFINITY) || a.info.distance-b.info.distance : reason === remixReasons[1] ? a.info.duration-b.info.duration : reason === remixReasons[4] ? Number(matchesCategory(b.p,remixInterest))-Number(matchesCategory(a.p,remixInterest)) || a.info.distance-b.info.distance : a.info.distance-b.info.distance)
       return <Modal title="Remix your trail" onClose={() => setModal(null)}>
         <p className="mb-4 leading-6 text-muted">Compare demo alternatives and apply only the changes you want. The map and estimates will update together.</p>
         <div className="grid gap-3 sm:grid-cols-2"><label className="grid gap-2 font-semibold">Change a stop<select className={input} value={replace ?? ''} onChange={e => setReplace(e.target.value ? +e.target.value : undefined)}><option value="">Add a new stop</option>{trail.ids.filter(id => !session.visited.includes(id)).map(id => <option value={id} key={id}>{place(id).name}</option>)}</select></label><label className="grid gap-2 font-semibold">What changed?<select className={input} value={reason} onChange={e => setReason(e.target.value)}>{remixReasons.map(r => <option key={r}>{r}</option>)}</select></label></div>
@@ -592,7 +596,8 @@ export default function App() {
           const currentWalk = prev ? Math.ceil((stats.legs[stopIndex] || 0) / speed * 60) : 0
           const alternativeWalk = Math.ceil((info.legs[stopIndex] || 0) / speed * 60)
           const diff = info.duration - stats.duration
-          const whySuggested = reason === remixReasons[0] ? `An alternative to ${prev?.name || 'your current route'} when a stop is unavailable. Check the listed hours before setting out.` : reason === remixReasons[1] ? `This option changes the estimated outing duration by ${Math.abs(diff)} minutes compared with your current route.` : reason === remixReasons[2] ? `This option changes the estimated route spend by ${money(info.cost - stats.cost)} compared with your current route.` : reason === remixReasons[3] ? `A possible replacement after a skipped stop, with the remaining route recalculated.` : reason === remixReasons[4] ? `Matches your selected ${remixInterest.toLowerCase()} interest.` : `Selected as a closer route option based on the prototype's map distances.`
+          const costDelta = info.cost !== null && stats.cost !== null ? money(info.cost - stats.cost) : "Unavailable because one or more places have no listed fee"
+          const whySuggested = reason === remixReasons[0] ? `An alternative to ${prev?.name || 'your current route'} when a stop is unavailable. Check the listed hours before setting out.` : reason === remixReasons[1] ? `This option changes the estimated outing duration by ${Math.abs(diff)} minutes compared with your current route.` : reason === remixReasons[2] ? `Listed route spend change: ${costDelta}.` : reason === remixReasons[3] ? `A possible replacement after a skipped stop, with the remaining route recalculated.` : reason === remixReasons[4] ? `Matches your selected ${remixInterest.toLowerCase()} interest.` : `Selected as a closer option based on live geographic coordinates.`
           return <article key={p.id} className="rounded-xl border border-line p-3">
             <div className="flex flex-wrap items-start gap-3">
               <Photo id={p.id} className="size-14 rounded-xl"/>
