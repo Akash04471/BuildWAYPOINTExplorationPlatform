@@ -31,70 +31,161 @@ export function Icon({ name, size = 19, filled = false }: { name: string; size?:
   return <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="shrink-0"><path d={paths[name] || paths.discover} /></svg>
 }
 
-export const places = [
-  { id: 1, name: 'Cubbon Park', category: 'Nature', area: 'Central Bengaluru', km: 1.2, cost: 0, duration: 35, rating: '4.7', reviews: '2,480', hours: '6:00 AM – 6:00 PM', point: [174, 245], desc: 'A green escape in the heart of the city, with shaded avenues, sprawling lawns and quiet corners beneath old rain trees.', activity: 'Take the shaded loop and photograph the tree canopy.', access: 'Main paved paths are generally step-free; some garden paths are uneven.' },
-  { id: 2, name: 'Third Wave Coffee', category: 'Food', area: 'Church Street', km: 1.8, cost: 250, duration: 30, rating: '4.5', reviews: '860', hours: '8:00 AM – 11:00 PM', point: [311, 227], desc: 'A relaxed Church Street café to pause for a pour-over, browse your photos or watch the city pass by.', activity: 'Try a single-origin coffee and choose a window seat.', access: 'Ask staff about step-free entry and seating before visiting.' },
-  { id: 3, name: 'Church Street Art Walk', category: 'Art & Culture', area: 'Church Street', km: 2.1, cost: 0, duration: 35, rating: '4.6', reviews: '620', hours: 'Outdoor area · daylight recommended', point: [359, 198], desc: 'An open-air collection of murals, typography and painted shopfronts along one of Bengaluru’s busiest cultural streets.', activity: 'Pick a colour and see how many murals feature it.', access: 'Public pavement has occasional kerbs and narrow sections.' },
-  { id: 4, name: 'Ulsoor Lake', category: 'Photography', area: 'Ulsoor', km: 3.1, cost: 0, duration: 40, rating: '4.4', reviews: '730', hours: '6:00 AM – 7:00 PM', point: [495, 118], desc: 'A lakeside pause with reflective water, flowering trees and changing views of the city skyline.', activity: 'Find a reflection and frame a lakeside photograph.', access: 'Some paths may be uneven; seating is available along parts of the route.' },
-  { id: 5, name: 'Government Museum', category: 'Art & Culture', area: 'Kasturba Road', km: 1.5, cost: 80, duration: 45, rating: '4.4', reviews: '540', hours: '10:00 AM – 5:00 PM', point: [236, 276], desc: 'A striking red heritage building whose galleries bring local art and archaeology together.', activity: 'Look for an architectural detail that repeats across the façade.', access: 'Some galleries may involve stairs; confirm access at the entrance.' },
-  { id: 6, name: 'Blossom Book House', category: 'Hidden Gems', area: 'Church Street', km: 2.3, cost: 0, duration: 30, rating: '4.8', reviews: '1,120', hours: '10:30 AM – 8:30 PM', point: [391, 251], desc: 'A much-loved independent bookshop with floor-to-ceiling shelves for leisurely, unexpected finds.', activity: 'Judge a book by its cover and read its first page.', access: 'Aisles can be narrow and upper floors require stairs.' },
-]
-export type Place = (typeof places)[number]
-export const place = (id: number) => places.find(p => p.id === id) || places[0]
+export type Place = {
+  id: number;
+  name: string;
+  category: string;
+  area: string;
+  km: number;
+  cost: number | null;
+  duration: number;
+  rating: string;
+  reviews: string;
+  hours: string;
+  point: [number, number];
+  desc: string;
+  activity: string;
+  access: string;
+  lat: number;
+  lon: number;
+  website?: string;
+  phone?: string;
+  imageUrl?: string;
+  sourceUrl: string;
+}
+
+export let places: Place[] = [];
+
+export function setLivePlaces(next: Place[]) {
+  places.splice(0, places.length, ...next);
+}
+
+export const place = (id: number): Place => {
+  const found = places.find((item) => item.id === id);
+  if (!found) throw new Error(`Place ${id} is not in the current live-place result.`);
+  return found;
+};
+
+export const presets: Array<{ name: string; ids: number[]; label: string }> = [];
+
 export const categories = [
   { name: 'Food', icon: 'coffee', tone: 'bg-[#fff1e5] text-[#9b4821]' }, { name: 'Art & Culture', icon: 'palette', tone: 'bg-[#f2eafe] text-[#6940a2]' },
   { name: 'Nature', icon: 'leaf', tone: 'bg-[#e5f3e9] text-[#236844]' }, { name: 'Photography', icon: 'camera', tone: 'bg-[#e8f0fe] text-[#174ea6]' },
   { name: 'Hidden Gems', icon: 'discover', tone: 'bg-[#fff4d9] text-[#8b590d]' }, { name: 'Shopping', icon: 'bag', tone: 'bg-[#fcecf4] text-[#924169]' }, { name: 'Adventure', icon: 'mountain', tone: 'bg-[#e5f3f4] text-[#25616c]' },
 ]
 export const moods = [{ name: 'Slow & calm', icon: 'leaf', cat: 'Nature' }, { name: 'A little adventure', icon: 'mountain', cat: 'Adventure' }, { name: 'Creative', icon: 'palette', cat: 'Art & Culture' }, { name: 'Foodie', icon: 'coffee', cat: 'Food' }, { name: 'Surprise me', icon: 'shuffle', cat: 'Hidden Gems' }]
-export const matchesCategory = (p: Place, cat: string) => p.category === cat || (cat === 'Shopping' && p.id === 6) || (cat === 'Adventure' && [3, 4].includes(p.id))
-export const money = (cost: number) => cost ? `₹${cost.toLocaleString('en-IN')}` : 'Free'
+export const matchesCategory = (p: Place, cat: string) => p.category === cat
+export const money = (cost: number | null) => cost === null ? 'Price not listed' : cost === 0 ? 'Free (listed)' : `₹${cost.toLocaleString('en-IN')}`
 export const time = (mins: number) => mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60 ? ` ${mins % 60}m` : ''}` : `${mins} min`
 export const presets = [{ name: 'The Green & Bean Loop', ids: [1, 2, 3], label: 'A little green, a good brew, and art in the city.' }, { name: 'The Creative Quarter', ids: [5, 3, 6], label: 'Heritage façades, street art and stacked bookshelves.' }, { name: 'A Slow Bengaluru Morning', ids: [1, 4], label: 'Leafy paths and a quiet moment by the water.' }]
 
 export function Photo({ id, className = '', alt = '' }: { id?: number; className?: string; alt?: string }) {
   const [failed, fail] = useState(false)
-  return failed ? <div role={alt ? 'img' : undefined} aria-label={alt || undefined} className={`${className} grid place-items-center bg-[#d9e7e5] text-brand`}><Icon name="mountain" size={35} /></div> : <img className={`${className} object-cover`} onError={() => fail(true)} alt={alt} src={`/waypoint/${id ? `place-${id}` : 'bengaluru'}.webp`} />
+  const imageUrl = id ? places.find((item) => item.id === id)?.imageUrl : undefined
+  if (!imageUrl || failed) {
+    return <div role={alt ? 'img' : undefined} aria-label={alt || undefined} className={`${className} grid place-items-center bg-[#e8eee9] text-brand`}><Icon name="pin" size={31} /></div>
+  }
+  return <img className={`${className} object-cover`} onError={() => fail(true)} alt={alt} src={imageUrl} />
 }
 
-const horizontal = Array.from({ length: 12 }, (_, i) => {
-  const y = i * 34 + 15
-  return `M-35 ${y+19} L64 ${y+4} Q115 ${y-12} 162 ${y+2} L262 ${y+19} Q310 ${y+26} 357 ${y+8} L492 ${y-18} L610 ${y-15}`
-})
-const vertical = Array.from({ length: 15 }, (_, i) => {
-  const x = i * 43 + 6
-  return `M${x-76} -14 L${x-31} 72 Q${x-12} 106 ${x-16} 146 L${x+2} 235 Q${x+10} 277 ${x+35} 312 L${x+62} 415`
-})
-const roads = [...horizontal, ...vertical]
-const origin = [253, 222]
-const labels = [['VASANTH NAGAR',106,77],['SHIVAJI NAGAR',365,86],['Cubbon Park',132,219],['M. G. Road',383,177],['Ulsoor Lake',489,70],['Ashok Nagar',410,308],['Richmond Town',281,355],['Sampangi Rama Nagar',107,312]]
+type MapPoint = { lat: number; lon: number };
+const DEFAULT_MAP_CENTER = { lat: 12.976, lon: 77.606 };
+const tileX = (lon: number, zoom: number) => ((lon + 180) / 360) * 2 ** zoom;
+const tileY = (lat: number, zoom: number) => {
+  const rad = (lat * Math.PI) / 180;
+  return ((1 - Math.asinh(Math.tan(rad)) / Math.PI) / 2) * 2 ** zoom;
+};
+const worldPoint = (lat: number, lon: number, zoom: number): [number, number] => [
+  tileX(lon, zoom) * 256,
+  tileY(lat, zoom) * 256,
+];
 
-export function TrailMap({ ids, selected, onSelect, roomy = false, scenic = false, live = false, startPoint = origin }: { ids: number[]; selected?: number; onSelect: (n: number) => void; roomy?: boolean; scenic?: boolean; live?: boolean; startPoint?: number[] }) {
-  const [zoom, setZoom] = useState(1)
-  const points = [startPoint, ...ids.map(id => place(id).point)]
-  const center = selected ? place(selected).point : [300, 205]
-  const line = points.map(([x,y],i) => i ? `L${(points[i-1][0]+x)/2} ${points[i-1][1]+(scenic ? 21 : -5)} Q${x-13} ${y+13} ${x} ${y}` : `M${x} ${y}`).join(' ')
-  return <div className={`relative isolate overflow-hidden bg-[#edf0eb] ${roomy ? 'h-[390px] sm:h-[485px]' : 'h-[277px]'} `} aria-label="Interactive Bengaluru demo map">
-    <div className="absolute inset-0 transition-transform duration-300" style={{ transform: `scale(${zoom})`, transformOrigin: `${center[0]/6}% ${center[1]/4.1}%` }}>
-      <svg className="absolute inset-0 h-full w-full" viewBox="0 0 600 410" preserveAspectRatio="none" aria-hidden="true">
-        <rect width="600" height="410" fill="#ebeee9" />
-        <path d="M0 34 82 25 106 77 75 104 0 104ZM72 187l59-25 73 17 44 37-22 63-77 15-61-35ZM460 32l79 12 22 52-25 47-70-20-19-48ZM510 288l90-21v59l-78 27-35-30ZM16 282l69 1 28 74-5 53H0V338Z" fill="#d1e7ce"/>
-        <path d="m475 53 47 2 18 16 2 28-19 19-19-7-11-22-24-7-2-19Z" fill="#b5dbe9" stroke="#a5cfdf" strokeWidth="2" />
-        <g fill="none" stroke="#dfe3df" strokeWidth="6">{roads.map((d,i) => <path key={i} d={d} />)}</g>
-        <g fill="none" stroke="#fafbf9" strokeWidth="4">{roads.map((d,i) => <path key={i} d={d} />)}</g>
-        <path d="M-15 168Q115 120 222 164T451 159L619 119M99-14l37 115 72 79 35 111 60 138M-15 307l119-17 134 24 121-29 250-60M400-15l-28 132 34 89 25 79 88 129" stroke="#d5dcdc" strokeWidth="11" fill="none"/>
-        <path d="M-15 168Q115 120 222 164T451 159L619 119M99-14l37 115 72 79 35 111 60 138M-15 307l119-17 134 24 121-29 250-60M400-15l-28 132 34 89 25 79 88 129" stroke="#fff" strokeWidth="8" fill="none"/>
-        {labels.map(([label,x,y]) => <text key={label} x={x} y={y} fill="#526566" textAnchor="middle" fontSize="13" fontWeight="650" paintOrder="stroke" stroke="#f6f8f4" strokeWidth="2">{label}</text>)}
-        {ids.length > 0 && <><path d={line} fill="none" stroke="white" strokeWidth="9" strokeLinejoin="round"/><path d={line} fill="none" stroke={scenic ? '#236844' : '#3673d5'} strokeWidth="5" strokeLinejoin="round" strokeLinecap="round" /></>}
-      </svg>
-      <span title={live ? 'Simulated current location' : 'Demo starting point'} style={{ left: `${startPoint[0]/6}%`, top: `${startPoint[1]/4.1}%` }} className="absolute h-4 w-4 -translate-1/2 rounded-full border-[3px] border-white bg-[#3673d5] ring-[5px] ring-[#8bb4ec]/65" />
-      {ids.map((id, i) => { const p = place(id); return <button key={id} type="button" aria-label={`Stop ${i+1}: ${p.name}`} aria-pressed={selected === id} onClick={() => onSelect(id)} style={{ left: `${p.point[0]/6}%`, top: `${p.point[1]/4.1}%` }} className="absolute z-10 grid size-11 -translate-1/2 place-items-center rounded-full"><span className={`grid size-7 place-items-center rounded-full border-2 border-white text-sm font-bold text-white shadow ${selected === id ? 'bg-[#172b51] ring-3 ring-blue-200' : 'bg-brand'}`}>{i+1}</span></button> })}
+export function TrailMap({
+  ids,
+  selected,
+  onSelect,
+  roomy = false,
+  scenic = false,
+  live = false,
+  startPoint,
+  center = DEFAULT_MAP_CENTER,
+  routeCoordinates = [],
+}: {
+  ids: number[];
+  selected?: number;
+  onSelect: (n: number) => void;
+  roomy?: boolean;
+  scenic?: boolean;
+  live?: boolean;
+  startPoint?: number[];
+  center?: MapPoint;
+  routeCoordinates?: Array<[number, number]>;
+}) {
+  const [zoom, setZoom] = useState(14);
+  const [tileErrors, setTileErrors] = useState(0);
+  const [baseX, baseY] = worldPoint(center.lat, center.lon, zoom);
+  const centerTileX = Math.floor(baseX / 256);
+  const centerTileY = Math.floor(baseY / 256);
+  const tiles = [];
+  for (let x = centerTileX - 1; x <= centerTileX + 1; x += 1) {
+    for (let y = centerTileY - 1; y <= centerTileY + 1; y += 1) {
+      if (y < 0 || y >= 2 ** zoom) continue;
+      const wrappedX = ((x % 2 ** zoom) + 2 ** zoom) % 2 ** zoom;
+      tiles.push({
+        key: `${zoom}-${wrappedX}-${y}`,
+        x: (x * 256 - baseX),
+        y: (y * 256 - baseY),
+        url: `https://tile.openstreetmap.org/${zoom}/${wrappedX}/${y}.png`,
+      });
+    }
+  }
+  const project = (lat: number, lon: number): [number, number] => {
+    const [x, y] = worldPoint(lat, lon, zoom);
+    return [x - baseX, y - baseY];
+  };
+  const pathPoints = routeCoordinates.map(([lon, lat]) => project(lat, lon));
+  const routePath = pathPoints.map(([x, y], index) => `${index ? 'L' : 'M'} ${x + 300} ${y + 205}`).join(' ');
+
+  return <div className={`relative isolate overflow-hidden bg-[#e9eee9] ${roomy ? 'h-[390px] sm:h-[485px]' : 'h-[277px]'}`} aria-label="OpenStreetMap view with live place locations">
+    <div className="absolute inset-0 overflow-hidden">
+      {tiles.map((tile) => <img
+        key={tile.key}
+        src={tile.url}
+        alt=""
+        draggable={false}
+        onError={() => setTileErrors((count) => count + 1)}
+        className="pointer-events-none absolute max-w-none"
+        style={{ width: 256, height: 256, left: `calc(50% + ${tile.x}px)`, top: `calc(50% + ${tile.y}px)` }}
+      />)}
+      {routePath && <svg aria-hidden="true" className="pointer-events-none absolute left-1/2 top-1/2 h-[410px] w-[600px] -translate-x-1/2 -translate-y-1/2 overflow-visible" viewBox="0 0 600 410">
+        <path d={routePath} fill="none" stroke="white" strokeWidth="10" strokeLinejoin="round" strokeLinecap="round" />
+        <path d={routePath} fill="none" stroke={scenic ? '#236844' : '#3673d5'} strokeWidth="5" strokeLinejoin="round" strokeLinecap="round" />
+      </svg>}
+      <span title={live ? "Last known location" : "Selected starting point"} className="absolute left-1/2 top-1/2 z-10 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-white bg-[#3673d5] ring-[5px] ring-[#8bb4ec]/65" />
+      {ids.map((id, index) => {
+        const p = places.find((item) => item.id === id);
+        if (!p) return null;
+        const [x, y] = project(p.lat, p.lon);
+        return <button
+          key={id}
+          type="button"
+          aria-label={`Stop ${index + 1}: ${p.name}`}
+          aria-pressed={selected === id}
+          onClick={() => onSelect(id)}
+          style={{ left: `calc(50% + ${x}px)`, top: `calc(50% + ${y}px)` }}
+          className="absolute z-20 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full"
+        ><span className={`grid size-7 place-items-center rounded-full border-2 border-white text-sm font-bold text-white shadow ${selected === id ? 'bg-[#172b51] ring-3 ring-blue-200' : 'bg-brand'}`}>{index + 1}</span></button>
+      })}
+      {tileErrors > 0 && <div className="absolute left-2 top-2 rounded-lg bg-white/95 px-2 py-1 text-xs text-muted">Some map tiles could not load.</div>}
     </div>
-    <div className="absolute right-3 top-3 z-20 flex flex-col overflow-hidden rounded-xl border border-line bg-white shadow-sm">
-      <button aria-label="Zoom in" className="grid size-11 place-items-center hover:bg-wash disabled:text-muted" disabled={zoom >= 1.8} onClick={() => setZoom(z => Math.min(1.8, z+.2))}><Icon name="plus" size={17}/></button>
-      <button aria-label="Zoom out" className="grid size-11 place-items-center border-t border-line hover:bg-wash disabled:text-muted" disabled={zoom <= 1} onClick={() => setZoom(z => Math.max(1,z-.2))}><Icon name="minus" size={17}/></button>
-      <button aria-label="Reset map zoom" className="grid size-11 place-items-center border-t border-line hover:bg-wash" onClick={() => setZoom(1)}><Icon name="target" size={17}/></button>
+    <div className="absolute right-3 top-3 z-30 flex flex-col overflow-hidden rounded-xl border border-line bg-white shadow-sm">
+      <button aria-label="Zoom in" className="grid size-11 place-items-center hover:bg-wash disabled:text-muted" disabled={zoom >= 18} onClick={() => { setZoom((value) => Math.min(18, value + 1)); setTileErrors(0) }}><Icon name="plus" size={17}/></button>
+      <button aria-label="Zoom out" className="grid size-11 place-items-center border-t border-line hover:bg-wash disabled:text-muted" disabled={zoom <= 12} onClick={() => { setZoom((value) => Math.max(12, value - 1)); setTileErrors(0) }}><Icon name="minus" size={17}/></button>
+      <button aria-label="Reset map zoom" className="grid size-11 place-items-center border-t border-line hover:bg-wash" onClick={() => { setZoom(14); setTileErrors(0) }}><Icon name="target" size={17}/></button>
     </div>
-    <span className="absolute bottom-2 left-2 rounded bg-white px-2 py-1 text-xs font-medium text-muted">Bengaluru · Demo map</span>
+    <div className="absolute bottom-2 left-2 z-30 rounded bg-white/95 px-2 py-1 text-xs font-medium text-muted">
+      © <a className="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>
+      {' · '}<a className="underline" href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noreferrer">Fix map</a>
+    </div>
   </div>
 }
