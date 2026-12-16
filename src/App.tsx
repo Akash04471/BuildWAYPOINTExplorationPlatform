@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { categories, Icon, matchesCategory, money, moods, Photo, place, places, setLivePlaces, time, TrailMap, type Place } from './exploration'
-import { fetchCurrentWeather, fetchNearbyPlaces, fetchRoadRoute, type CurrentWeather, type GeoPoint, type RoadRoute } from './services/liveData'
+import { fetchCurrentAirQuality, fetchCurrentWeather, fetchNearbyPlaces, fetchRoadRoute, searchLocations, type CurrentAirQuality, type CurrentWeather, type GeoPoint, type LocationResult, type RoadRoute } from './services/liveData'
 
 type View = 'discover' | 'plan' | 'generate' | 'trails' | 'map' | 'journal' | 'profile' | 'live'
 type Prefs = { start: string; duration: number; budget: number; interests: string[]; mood: string; mode: string; distance: number; group: string; note: string }
@@ -147,6 +147,10 @@ export default function App() {
   const [origin, setOrigin] = useState<GeoPoint>(DEFAULT_ORIGIN)
   const [locationStatus, setLocationStatus] = useState("Using the central Bengaluru search area")
   const [locationError, setLocationError] = useState("")
+  const [locationQuery, setLocationQuery] = useState("")
+  const [locationResults, setLocationResults] = useState<LocationResult[]>([])
+  const [locationSearchLoading, setLocationSearchLoading] = useState(false)
+  const [locationSearchError, setLocationSearchError] = useState("")
   const [livePlaces, setLivePlacesState] = useState<Place[]>([])
   const validIds = new Set(livePlaces.map(p => p.id))
   const trail: Trail = { ...storedTrail, ids: storedTrail.ids.filter(id => validIds.has(id)) }
@@ -158,6 +162,9 @@ export default function App() {
   const [weather, setWeather] = useState<CurrentWeather | null>(null)
   const [weatherLoading, setWeatherLoading] = useState(true)
   const [weatherError, setWeatherError] = useState("")
+  const [airQuality, setAirQuality] = useState<CurrentAirQuality | null>(null)
+  const [airQualityLoading, setAirQualityLoading] = useState(true)
+  const [airQualityError, setAirQualityError] = useState("")
   const [routeData, setRouteData] = useState<{ key: string; route: RoadRoute } | null>(null)
   const [routeLoading, setRouteLoading] = useState(false)
   const [routeError, setRouteError] = useState("")
@@ -268,8 +275,15 @@ export default function App() {
     setWeatherLoading(true)
     setWeatherError("")
     fetchCurrentWeather(origin, controller.signal)
-      .then(result => { if (active) { setWeather(result); setWeatherLoading(false) } })
-      .catch(error => { if (active && error?.name !== "AbortError") { setWeatherError(error instanceof Error ? error.message : "Weather is unavailable."); setWeatherLoading(false) } })
+      .then(result => { if (active) setWeather(result) })
+      .catch(error => { if (active && error?.name !== "AbortError") setWeatherError(error instanceof Error ? error.message : "Weather is unavailable.") })
+      .finally(() => { if (active) setWeatherLoading(false) })
+    setAirQualityLoading(true)
+    setAirQualityError("")
+    fetchCurrentAirQuality(origin, controller.signal)
+      .then(result => { if (active) setAirQuality(result) })
+      .catch(error => { if (active && error?.name !== "AbortError") setAirQualityError(error instanceof Error ? error.message : "Air quality is unavailable.") })
+      .finally(() => { if (active) setAirQualityLoading(false) })
     return () => { active = false; controller.abort() }
   }, [origin.lat, origin.lon])
 
@@ -295,6 +309,31 @@ export default function App() {
       .catch(error => { if (!controller.signal.aborted && error?.name !== "AbortError") { setRouteData(null); setRouteError(error instanceof Error ? error.message : "Road routing is unavailable."); setRouteLoading(false) } })
     return () => controller.abort()
   }, [view, trail.ids.join(","), remaining.join(","), origin.lat, origin.lon, liveOrigin.lat, liveOrigin.lon, trail.prefs.mode, livePlaces.length])
+
+  async function searchLocationOptions() {
+    if (locationQuery.trim().length < 2) { setLocationSearchError("Enter at least two characters."); return }
+    setLocationSearchLoading(true)
+    setLocationSearchError("")
+    try {
+      const results = await searchLocations(locationQuery)
+      setLocationResults(results)
+      if (!results.length) setLocationSearchError("No matching locations were found.")
+    } catch (error) {
+      setLocationSearchError(error instanceof Error ? error.message : "Location search is unavailable.")
+    } finally {
+      setLocationSearchLoading(false)
+    }
+  }
+
+  function chooseSearchLocation(item: LocationResult) {
+    setOrigin({ lat: item.lat, lon: item.lon, label: item.label })
+    setLocationStatus(`Searching near ${item.label}`)
+    setLocationError("")
+    setLocationResults([])
+    setLocationQuery("")
+    setModal(null)
+    notify(`Search location changed to ${item.label}. Refreshing live places and conditions.`)
+  }
 
   function requestCurrentLocation() {
     setLocationError("")
@@ -479,7 +518,7 @@ export default function App() {
           <span className="absolute right-5 bottom-5 hidden items-center gap-2 rounded-lg bg-[#142d27]/90 px-3 py-2 text-sm font-semibold text-white md:flex"><Icon name="pin" size={16}/> {origin.label}</span>
         </section>
         <section className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-line bg-white px-4 py-3 shadow-[0_3px_10px_#182b4708] sm:px-5">
-          <div className="flex w-full flex-wrap items-center justify-between gap-3 border-b border-line pb-3"><div className="min-w-0"><p className="font-semibold">{locationStatus}</p>{locationError && <p role="status" className="mt-1 text-sm text-muted">{locationError}</p>}</div><button className={secondary} onClick={requestCurrentLocation}><Icon name="target" size={16}/> Use my location</button></div>
+          <div className="flex w-full flex-wrap items-center justify-between gap-3 border-b border-line pb-3"><div className="min-w-0"><p className="font-semibold">{locationStatus}</p>{locationError && <p role="status" className="mt-1 text-sm text-muted">{locationError}</p>}</div><div className="flex flex-wrap gap-2"><button className={secondary} onClick={() => setModal("location")}><Icon name="pin" size={16}/> Change city</button><button className={secondary} onClick={requestCurrentLocation}><Icon name="target" size={16}/> Use my location</button></div></div>
           <div className="mr-1 flex min-h-11 items-center gap-2.5"><span className="grid size-8 place-items-center rounded-lg bg-wash text-brand"><Icon name="discover" size={17}/></span><h2 className="font-display text-base font-extrabold">Discover by mood</h2></div>
           <div className="flex flex-wrap gap-2">{moods.map(m => <button key={m.name} aria-pressed={mood === m.name} onClick={() => { setMood(mood === m.name ? '' : m.name); setCat(mood === m.name ? '' : m.cat) }} className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-sm font-semibold ${mood === m.name ? 'border-brand bg-wash text-brand' : 'border-line bg-paper text-muted hover:bg-wash'}`}><Icon name={m.icon} size={16}/>{m.name}</button>)}</div>
         </section>
@@ -512,7 +551,12 @@ export default function App() {
               <Stat icon="route" value={weather.rainProbability === null ? "Not available" : `${weather.rainProbability}%`} label="Hourly rain probability"/>
             </div> : <p role="status" className="text-muted">{weatherError || "Weather is unavailable right now."}</p>}
             {weather && <p className="mt-3 border-t border-line pt-3 text-sm text-muted">Observed {new Date(weather.observedAt).toLocaleString()} · Precipitation {weather.precipitation} mm · Wind {weather.windSpeed} km/h</p>}
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm"><a className="font-semibold text-brand underline" href="https://open-meteo.com/" target="_blank" rel="noreferrer">Weather data by Open-Meteo</a><button className={textButton} onClick={() => { setWeatherLoading(true); setWeatherError(""); fetchCurrentWeather(origin, undefined, true).then(setWeather).catch(error => setWeatherError(error instanceof Error ? error.message : "Weather is unavailable.")).finally(() => setWeatherLoading(false)) }}>Refresh weather</button></div>
+            <div className="mt-4 rounded-xl bg-paper p-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><h3 className="font-display font-extrabold">Outdoor conditions</h3><span className="text-xs text-muted">Open-Meteo air-quality model</span></div>
+              {airQualityLoading ? <p className="text-sm text-muted">Loading air-quality conditions…</p> : airQuality ? <div className="grid grid-cols-3 gap-2 text-sm"><div><strong className="block text-lg">{airQuality.pm2_5 === null ? "—" : `${airQuality.pm2_5} µg/m³`}</strong><span className="text-muted">PM2.5</span></div><div><strong className="block text-lg">{airQuality.pm10 === null ? "—" : `${airQuality.pm10} µg/m³`}</strong><span className="text-muted">PM10</span></div><div><strong className="block text-lg">{airQuality.uvIndex === null ? "—" : airQuality.uvIndex}</strong><span className="text-muted">UV index</span></div></div> : <p role="status" className="text-sm text-muted">{airQualityError || "Air-quality data is unavailable."}</p>}
+              {airQuality && <p className="mt-2 text-xs text-muted">Model timestamp: {new Date(airQuality.observedAt).toLocaleString()}. Concentrations are model estimates, not roadside sensor readings.</p>}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm"><div className="flex flex-wrap gap-3"><a className="font-semibold text-brand underline" href="https://open-meteo.com/" target="_blank" rel="noreferrer">Weather data by Open-Meteo</a><a className="font-semibold text-brand underline" href="https://open-meteo.com/en/docs/air-quality-api" target="_blank" rel="noreferrer">Air-quality source</a></div><button className={textButton} onClick={() => { setWeatherLoading(true); setWeatherError(""); fetchCurrentWeather(origin, undefined, true).then(setWeather).catch(error => setWeatherError(error instanceof Error ? error.message : "Weather is unavailable.")).finally(() => setWeatherLoading(false)); setAirQualityLoading(true); setAirQualityError(""); fetchCurrentAirQuality(origin, undefined, true).then(setAirQuality).catch(error => setAirQualityError(error instanceof Error ? error.message : "Air quality is unavailable.")).finally(() => setAirQualityLoading(false)) }}>Refresh conditions</button></div>
           </div>
         </Section>
         <div className="grid gap-6 lg:grid-cols-2">
@@ -629,7 +673,13 @@ export default function App() {
     </Modal> })()}
 
     {modal === 'location' && <Modal title="Choose your search location" onClose={() => setModal(null)}>
-      <p className="mb-3 text-muted">Current search point: {origin.label}. Use your device location to find nearby places, or continue with the central Bengaluru search area.</p>
+      <p className="mb-3 text-muted">Current search point: {origin.label}. Search for a city or neighbourhood, or use your device location.</p>
+      <form className="mb-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]" onSubmit={e => { e.preventDefault(); void searchLocationOptions() }}>
+        <label className="grid gap-1 text-sm font-semibold">City or area<input className={input} value={locationQuery} onChange={e => setLocationQuery(e.target.value)} placeholder="e.g. Bengaluru, Mysuru, Indiranagar" /></label>
+        <button className={primary} type="submit" disabled={locationSearchLoading}>{locationSearchLoading ? "Searching…" : "Search locations"}</button>
+      </form>
+      {locationSearchError && <p role="status" className="mb-3 rounded-xl bg-paper p-3 text-sm text-muted">{locationSearchError}</p>}
+      {locationResults.length > 0 && <div className="mb-4 max-h-56 space-y-2 overflow-auto">{locationResults.map(item => <button key={item.id} className="flex min-h-12 w-full items-center justify-between gap-3 rounded-xl border border-line p-3 text-left hover:bg-wash" onClick={() => chooseSearchLocation(item)}><span><strong className="block">{item.label.split(",")[0]}</strong><span className="text-sm text-muted">{[item.admin1,item.country].filter(Boolean).join(", ")}</span></span><Icon name="chevron" size={17}/></button>)}</div>}
       {locationError && <p role="alert" className="mb-3 rounded-xl bg-paper p-3 text-sm text-muted">{locationError}</p>}
       <div className="grid gap-2">
         <button className={primary} onClick={requestCurrentLocation}><Icon name="target" size={17}/> Use my current location</button>
