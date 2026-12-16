@@ -35,6 +35,7 @@ const PLACE_CACHE_TTL = 30 * 60 * 1000;
 const WEATHER_CACHE_TTL = 10 * 60 * 1000;
 const ROUTE_CACHE_TTL = 30 * 60 * 1000;
 let lastRouteRequestAt = 0;
+let lastPlacesRequestAt = 0;
 
 function readCache<T>(key: string, ttl: number): T | null {
   try {
@@ -156,6 +157,19 @@ export async function fetchNearbyPlaces(origin: GeoPoint, options: { forceRefres
     if (cached) return { ...cached, cached: true };
   }
 
+  const requestWait = Math.max(0, 15000 - (Date.now() - lastPlacesRequestAt));
+  if (requestWait) {
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(resolve, requestWait);
+      options.signal?.addEventListener("abort", () => {
+        window.clearTimeout(timer);
+        reject(new DOMException("Place request cancelled", "AbortError"));
+      }, { once: true });
+    });
+  }
+  if (options.signal?.aborted) throw new DOMException("Place request cancelled", "AbortError");
+  lastPlacesRequestAt = Date.now();
+
   const radius = 3000;
   const { lat, lon } = origin;
   const query = `[out:json][timeout:25];(
@@ -214,10 +228,10 @@ function weatherDescription(code: number): string {
   return "Conditions unavailable";
 }
 
-export async function fetchCurrentWeather(origin: GeoPoint, signal?: AbortSignal): Promise<CurrentWeather> {
+export async function fetchCurrentWeather(origin: GeoPoint, signal?: AbortSignal, forceRefresh = false): Promise<CurrentWeather> {
   const cacheKey = `waypoint-weather-v1-${origin.lat.toFixed(2)}-${origin.lon.toFixed(2)}`;
   const cached = readCache<CurrentWeather>(cacheKey, WEATHER_CACHE_TTL);
-  if (cached) return cached;
+  if (cached && !forceRefresh) return cached;
 
   const url = new URL(WEATHER_ENDPOINT);
   url.search = new URLSearchParams({
@@ -258,6 +272,7 @@ export async function fetchRoadRoute(points: GeoPoint[], mode: string, signal?: 
   const cached = readCache<RoadRoute>(routeKey, ROUTE_CACHE_TTL);
   if (cached) return cached;
 
+  if (mode === "Public Transport") throw new Error("Live public-transport routing is not available from this routing service yet.");
   const wait = Math.max(0, 1000 - (Date.now() - lastRouteRequestAt));
   if (wait) await new Promise((resolve) => window.setTimeout(resolve, wait));
   if (signal?.aborted) throw new DOMException("Route request cancelled", "AbortError");
