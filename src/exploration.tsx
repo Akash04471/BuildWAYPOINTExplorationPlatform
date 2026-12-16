@@ -77,7 +77,7 @@ export const moods = [{ name: 'Slow & calm', icon: 'leaf', cat: 'Nature' }, { na
 export const matchesCategory = (p: Place, cat: string) => p.category === cat
 export const money = (cost: number | null) => cost === null ? 'Price not listed' : cost === 0 ? 'Free (listed)' : `₹${cost.toLocaleString('en-IN')}`
 export const time = (mins: number) => mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60 ? ` ${mins % 60}m` : ''}` : `${mins} min`
-export const presets = [{ name: 'The Green & Bean Loop', ids: [1, 2, 3], label: 'A little green, a good brew, and art in the city.' }, { name: 'The Creative Quarter', ids: [5, 3, 6], label: 'Heritage façades, street art and stacked bookshelves.' }, { name: 'A Slow Bengaluru Morning', ids: [1, 4], label: 'Leafy paths and a quiet moment by the water.' }]
+
 
 export function Photo({ id, className = '', alt = '' }: { id?: number; className?: string; alt?: string }) {
   const [failed, fail] = useState(false)
