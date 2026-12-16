@@ -151,6 +151,7 @@ export default function App() {
   const [placesLoading, setPlacesLoading] = useState(true)
   const [placesError, setPlacesError] = useState("")
   const [placesCached, setPlacesCached] = useState(false)
+  const [placesTimestamp, setPlacesTimestamp] = useState<string | null>(null)
   const [placesRefreshNonce, setPlacesRefreshNonce] = useState(0)
   const [weather, setWeather] = useState<CurrentWeather | null>(null)
   const [weatherLoading, setWeatherLoading] = useState(true)
@@ -230,13 +231,12 @@ export default function App() {
         setLivePlacesState(result.places)
         setSkipUndo(null)
         setPlacesCached(result.cached)
+        setPlacesTimestamp(result.dataTimestamp)
         setPlacesLoading(false)
         if (!result.places.length) {
           setLivePlaces([])
           setLivePlacesState([])
           setPlacesError("No named places were returned for this area. Try moving the search point or refreshing.")
-          storeTrail({ ...trail, ids: [] })
-          setSession(s => ({ ...s, visited: [], skipped: [], photos: [] }))
           return
         }
         const available = new Set(result.places.map(p => p.id))
@@ -248,7 +248,7 @@ export default function App() {
         storeTrail(nextTrail)
         setSession(s => ({ ...s, visited: s.visited.filter(id => available.has(id)), skipped: s.skipped.filter(id => available.has(id)), photos: s.photos.filter(id => available.has(id)) }))
         // Saved places, saved trails, and historical visits are retained across search areas.
-        if (ids.length) setView("trails")
+        if (sharedIds.length) setView("trails")
       })
       .catch(error => {
         if (!active || error?.name === "AbortError") return
@@ -256,7 +256,6 @@ export default function App() {
         setPlacesLoading(false)
         setLivePlaces([])
         setLivePlacesState([])
-        setLivePlaces([])
       })
     return () => { active = false; controller.abort() }
   }, [origin.lat, origin.lon, placesRefreshNonce])
@@ -435,7 +434,7 @@ export default function App() {
     if (sort === 'Lowest listed cost') return (a.cost ?? Number.POSITIVE_INFINITY) - (b.cost ?? Number.POSITIVE_INFINITY)
     return a.name.localeCompare(b.name)
   })
-  const shown = all || cat || searchTerm ? listed : listed.slice(0,3)
+  const shown = all || cat || searchTerm ? listed : listed.slice(0,6)
   const navActive = view === 'live' || view === 'generate' ? 'trails' : view === 'plan' ? 'discover' : view
   const profileInitials = profile.name.trim().split(/\s+/).slice(0,2).map(n => n[0]).join('').toUpperCase() || 'WP'
   const shareLink = `${location.origin}${location.pathname}?${new URLSearchParams({ trail: trail.name, stops: trail.ids.join(',') })}`
@@ -445,18 +444,18 @@ export default function App() {
       <div className="mx-auto flex h-[73px] max-w-[1512px] items-center justify-between gap-3 px-4 sm:px-7 lg:px-10 xl:px-12">
         <button className="flex min-h-11 items-center gap-2.5 rounded-lg text-left" onClick={() => go('discover')} aria-label="Waypoint home"><span className="grid size-9 place-items-center rounded-[11px] bg-brand text-white"><Icon name="compass" size={22}/></span><span className="font-display text-[19px] font-extrabold tracking-[.10em]">WAYPOINT</span></button>
         <nav aria-label="Main navigation" className="hidden items-center gap-0.5 md:flex lg:gap-2">{navigation.map(n => <button key={n.id} aria-current={navActive === n.id ? 'page' : undefined} onClick={() => go(n.id)} className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl px-2 text-sm font-semibold lg:px-3 ${navActive === n.id ? 'bg-wash text-brand' : 'text-muted hover:bg-paper'}`}><Icon name={n.icon} size={17}/>{n.name}</button>)}</nav>
-        <div className="flex items-center gap-2.5"><button className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-line px-2.5 font-semibold text-ink hover:bg-wash sm:px-3" onClick={() => setModal('location')}><span className="text-brand"><Icon name="pin" size={17}/></span><span>Bengaluru</span><Icon name="down" size={14}/></button><button aria-label="Open profile" onClick={() => go('profile')} className="hidden size-11 place-items-center rounded-full bg-[#eaf0fb] font-bold text-brand hover:bg-wash lg:grid">{profileInitials}</button></div>
+        <div className="flex items-center gap-2.5"><button className="inline-flex min-h-11 items-center gap-1.5 rounded-xl border border-line px-2.5 font-semibold text-ink hover:bg-wash sm:px-3" onClick={() => setModal('location')}><span className="text-brand"><Icon name="pin" size={17}/></span><span>{origin.label.length > 19 ? "My location" : origin.label}</span><Icon name="down" size={14}/></button><button aria-label="Open profile" onClick={() => go('profile')} className="hidden size-11 place-items-center rounded-full bg-[#eaf0fb] font-bold text-brand hover:bg-wash lg:grid">{profileInitials}</button></div>
       </div>
     </header>
     <main ref={headingRef} tabIndex={-1} className="mx-auto max-w-[1512px] space-y-8 px-4 pt-6 outline-none sm:px-7 sm:pt-8 lg:px-10 xl:px-12">
       {view === 'discover' && <>
         <section className="relative isolate overflow-hidden rounded-[26px] bg-[#152e2d] text-white shadow-[0_8px_28px_#1c362327]">
-          <Photo className="absolute inset-0 -z-20 h-full w-full object-[58%_52%]"/>
+          <div className="absolute inset-0 -z-20 bg-[radial-gradient(circle_at_76%_22%,#496d59,#152e2d_63%)]" />
           <div className="absolute inset-0 -z-10 bg-[linear-gradient(90deg,#102622_0%,#132a25e8_30%,#152e2675_62%,#10262215_100%)] max-sm:bg-[linear-gradient(90deg,#102622f5,#1026229e)]" />
           <div className="relative max-w-[740px] px-5 py-7 sm:px-10 sm:py-9 lg:px-12 lg:py-10">
             <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-white/35 bg-[#142d27]/80 px-3 py-1.5 text-xs font-bold tracking-[.12em] text-white"><span className="size-1.5 rounded-full bg-[#94e2ae]"/> THE CITY IS YOURS TO EXPLORE</div>
             <h1 className="font-display text-[38px] leading-[1.03] font-extrabold tracking-[-.055em] sm:text-[54px] lg:text-[61px]">Beyond Directions.<br/><span className="text-[#c8efcf]">Into Discovery.</span></h1>
-            <p className="mt-4 max-w-[460px] text-sm leading-6 text-[#edf7f0] sm:text-base">Go beyond the usual spots. Discover things to do in Bengaluru and build a trail around what you love.</p>
+            <p className="mt-4 max-w-[460px] text-sm leading-6 text-[#edf7f0] sm:text-base">Discover named places around your search location and build a trail around what you love. Nearby place records are fetched live.</p>
             <form onSubmit={e => { e.preventDefault(); plan(query.trim()) }} className="mt-5 flex flex-wrap items-center gap-2 rounded-[15px] bg-white p-1.5 text-ink shadow-lg sm:flex-nowrap">
               <span className="ml-3 text-brand"><Icon name="sparkle" size={20}/></span>
               <input aria-label="Where should curiosity take you?" placeholder="Where should curiosity take you?" className="min-h-11 min-w-0 flex-1 rounded-lg px-1.5 text-sm placeholder:text-muted sm:text-base" value={query} onChange={e => setQuery(e.target.value)} />
@@ -464,14 +463,15 @@ export default function App() {
             </form>
             <div className="mt-2 flex flex-wrap items-center gap-x-2"><span className="text-sm font-medium text-white">Try:</span>{examples.map(x => <button key={x} onClick={() => { setQuery(x); plan(x) }} className="min-h-11 rounded-lg px-1.5 text-left text-sm font-medium text-[#f1f7f1] underline-offset-4 hover:bg-[#15312d] hover:underline">{x}</button>)}</div>
           </div>
-          <span className="absolute right-5 bottom-5 hidden items-center gap-2 rounded-lg bg-[#142d27]/90 px-3 py-2 text-sm font-semibold text-white md:flex"><Icon name="pin" size={16}/> Bengaluru, India</span>
+          <span className="absolute right-5 bottom-5 hidden items-center gap-2 rounded-lg bg-[#142d27]/90 px-3 py-2 text-sm font-semibold text-white md:flex"><Icon name="pin" size={16}/> {origin.label}</span>
         </section>
-        <section className={`${panel} flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 sm:px-5`}>
+        <section className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-line bg-white px-4 py-3 shadow-[0_3px_10px_#182b4708] sm:px-5">
+          <div className="flex w-full flex-wrap items-center justify-between gap-3 border-b border-line pb-3"><div className="min-w-0"><p className="font-semibold">{locationStatus}</p>{locationError && <p role="status" className="mt-1 text-sm text-muted">{locationError}</p>}</div><button className={secondary} onClick={requestCurrentLocation}><Icon name="target" size={16}/> Use my location</button></div>
           <div className="mr-1 flex min-h-11 items-center gap-2.5"><span className="grid size-8 place-items-center rounded-lg bg-wash text-brand"><Icon name="discover" size={17}/></span><h2 className="font-display text-base font-extrabold">Discover by mood</h2></div>
           <div className="flex flex-wrap gap-2">{moods.map(m => <button key={m.name} aria-pressed={mood === m.name} onClick={() => { setMood(mood === m.name ? '' : m.name); setCat(mood === m.name ? '' : m.cat) }} className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border px-3 text-sm font-semibold ${mood === m.name ? 'border-brand bg-wash text-brand' : 'border-line bg-paper text-muted hover:bg-wash'}`}><Icon name={m.icon} size={16}/>{m.name}</button>)}</div>
         </section>
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,2.1fr)_minmax(0,1fr)]">
-          <Section label="Nearby destinations" detail={cat ? `Showing ${cat.toLowerCase()} in Bengaluru · sample places` : 'Good places are closer than you think.'} action={<button className={textButton} onClick={() => { if (cat) { setCat(''); setMood(''); setAll(true) } else setAll(!all) }}>{all && !cat ? 'Show less' : 'View all'} <Icon name="arrow" size={16}/></button>}>
+          <Section label="Nearby destinations" detail={`${origin.label} · live OpenStreetMap place records`} action={<div className="flex flex-wrap gap-2"><button className={textButton} onClick={() => { setPlacesLoading(true); setPlacesError(""); setPlacesRefreshNonce(n => n + 1) }}><Icon name="shuffle" size={15}/> Refresh places</button><button className={textButton} onClick={() => setAll(!all)}>{all ? "Show less" : "View all"} <Icon name="arrow" size={16}/></button></div>}>
             <div className="mb-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
               <label className="relative block"><span className="sr-only">Search nearby destinations</span><span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-muted"><Icon name="discover" size={17}/></span><input className={`${input} pl-10`} type="search" value={placeSearch} onChange={e => setPlaceSearch(e.target.value)} placeholder="Search places, interests or neighbourhoods…" /></label>
               <div className="flex flex-wrap items-center gap-2">
@@ -479,12 +479,29 @@ export default function App() {
                 {(all || cat || placeSearch.trim()) && <select className={`${input} w-auto flex-1 sm:flex-none`} aria-label="Sort destinations" value={sort} onChange={e => setSort(e.target.value)}>{['Name A–Z','Closest','Shortest visit','Lowest listed cost'].map(s => <option key={s}>{s}</option>)}</select>}
               </div>
             </div>
-            {(cat || placeSearch.trim()) && <p className="mb-3 text-sm text-muted" aria-live="polite">{listed.length} matching {listed.length === 1 ? 'place' : 'places'} in the Bengaluru demo collection.</p>}
-            {shown.length ? cards(shown) : <div className={`${panel} p-5 text-muted`}>No places match this filter in the demo collection.</div>}
+            <div className="mb-3 flex flex-wrap items-center gap-2 text-sm text-muted">
+              <span>{placesLoading ? "Searching nearby places…" : `${listed.length} places loaded from OpenStreetMap`}</span>
+              {placesCached && <span className="rounded-full bg-wash px-2 py-1 text-brand">Cached result</span>}
+              {placesTimestamp && <span>OSM snapshot: {new Date(placesTimestamp).toLocaleString()}</span>}
+            </div>
+            {placesError && <div className="mb-3 rounded-2xl border border-line bg-white p-4"><p role="alert" className="text-sm text-muted">{placesError}</p><button className={textButton} onClick={() => { setPlacesLoading(true); setPlacesError(""); setPlacesRefreshNonce(n => n + 1) }}>Try again</button></div>}
+            {placesLoading && !livePlaces.length ? <div className="rounded-2xl border border-line bg-white p-5 text-muted">Finding places near {origin.label}…</div> : shown.length ? cards(shown) : <div className="rounded-2xl border border-line bg-white p-5 text-muted">No live places match these filters. Clear filters, refresh, or change your search location.</div>}
           </Section>
           <div className="lg:pt-[74px]">{mapCard(shown.map(p => p.id), false, false, true)}</div>
         </div>
         <Section label="Explore by interest" detail="Follow whatever catches your curiosity.">{pills}{cat && <div className="mt-4">{cards(listed)}</div>}</Section>
+        <Section label="Current weather" detail="Current conditions from Open-Meteo for the selected search point.">
+          <div className="rounded-2xl border border-line bg-white p-4 sm:p-5">
+            {weatherLoading ? <p className="text-muted">Loading current weather…</p> : weather ? <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <Stat icon="leaf" value={`${Math.round(weather.temperature)}°C`} label={weather.description}/>
+              <Stat icon="clock" value={`${Math.round(weather.feelsLike)}°C`} label="Feels like"/>
+              <Stat icon="discover" value={`${weather.humidity}%`} label="Humidity"/>
+              <Stat icon="route" value={weather.rainProbability === null ? "Not available" : `${weather.rainProbability}%`} label="Hourly rain probability"/>
+            </div> : <p role="status" className="text-muted">{weatherError || "Weather is unavailable right now."}</p>}
+            {weather && <p className="mt-3 border-t border-line pt-3 text-sm text-muted">Observed {new Date(weather.observedAt).toLocaleString()} · Precipitation {weather.precipitation} mm · Wind {weather.windSpeed} km/h</p>}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm"><a className="font-semibold text-brand underline" href="https://open-meteo.com/" target="_blank" rel="noreferrer">Weather data by Open-Meteo</a><button className={textButton} onClick={() => { setWeatherLoading(true); setWeatherError(""); fetchCurrentWeather(origin, undefined, true).then(setWeather).catch(error => setWeatherError(error instanceof Error ? error.message : "Weather is unavailable.")).finally(() => setWeatherLoading(false)) }}>Refresh weather</button></div>
+          </div>
+        </Section>
         <div className="grid gap-6 lg:grid-cols-2">
           <Section label="Recently saved trails">{savedTrails.length ? trailCards(savedTrails.filter(t => t.ids.every(id => validIds.has(id))).slice(0,2)) : <p className="text-muted">Save a trail to keep it close for another day.</p>}</Section>
           <Section label="Saved destinations">{savedPlaces.length ? cards(livePlaces.filter(p => savedPlaces.includes(p.id))) : <p className="text-muted">Bookmark a live destination to keep it here.</p>}</Section>
