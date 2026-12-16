@@ -138,7 +138,6 @@ export default function App() {
   })
   const [view, setView] = useState<View>('discover')
   const [storedTrail, storeTrail] = useStored<Trail>('working-trail', defaultTrail)
-  const trail = storedTrail
   const [savedPlaces, setSavedPlaces] = useStored<number[]>('saved-places', [])
   const [savedTrails, setSavedTrails] = useStored<Trail[]>('saved-trails', [])
   const [history, setHistory] = useStored<Entry[]>('history', [])
@@ -147,6 +146,8 @@ export default function App() {
   const [locationStatus, setLocationStatus] = useState("Using the central Bengaluru search area")
   const [locationError, setLocationError] = useState("")
   const [livePlaces, setLivePlacesState] = useState<Place[]>([])
+  const validIds = new Set(livePlaces.map(p => p.id))
+  const trail: Trail = { ...storedTrail, ids: storedTrail.ids.filter(id => validIds.has(id)) }
   const [placesLoading, setPlacesLoading] = useState(true)
   const [placesError, setPlacesError] = useState("")
   const [placesCached, setPlacesCached] = useState(false)
@@ -187,10 +188,10 @@ export default function App() {
   const headingRef = useRef<HTMLDivElement>(null)
   const chatToggle = useRef<HTMLButtonElement>(null)
   const chatField = useRef<HTMLInputElement>(null)
-  const validIds = new Set(livePlaces.map(p => p.id))
-  const remaining = trail.ids.filter(id => !session.visited.includes(id) && validIds.has(id))
+  const remaining = trail.ids.filter(id => !session.visited.includes(id))
   const lastVisited = [...session.visited].reverse().find(id => validIds.has(id))
-  const liveOrigin: GeoPoint = lastVisited ? { lat: place(lastVisited).lat, lon: place(lastVisited).lon, label: place(lastVisited).name } : origin
+  const lastVisitedPlace = lastVisited ? livePlaces.find(p => p.id === lastVisited) : undefined
+  const liveOrigin: GeoPoint = lastVisitedPlace ? { lat: lastVisitedPlace.lat, lon: lastVisitedPlace.lon, label: lastVisitedPlace.name } : origin
   const activeRouteIds = view === 'live' ? remaining : trail.ids.filter(id => validIds.has(id))
   const activeRouteOrigin = view === 'live' ? liveOrigin : origin
   const routeKey = `${activeRouteIds.join(",")}|${activeRouteOrigin.lat.toFixed(5)},${activeRouteOrigin.lon.toFixed(5)}|${trail.prefs.mode}`
@@ -227,6 +228,7 @@ export default function App() {
         if (!active) return
         setLivePlaces(result.places)
         setLivePlacesState(result.places)
+        setSkipUndo(null)
         setPlacesCached(result.cached)
         setPlacesLoading(false)
         if (!result.places.length) {
@@ -344,7 +346,7 @@ export default function App() {
 
   function savePlace(id: number) { const exists = savedPlaces.includes(id); setSavedPlaces(prev => exists ? prev.filter(n => n !== id) : [...prev,id]); notify(exists ? 'Place removed from your Journal.' : 'Place saved to your Journal.') }
   function saveTrail() { setSavedTrails(prev => isSavedTrail ? prev.filter(t => trailKey(t) !== trailKey(trail)) : [trail,...prev]); notify(isSavedTrail ? 'Trail removed from your saved list.' : 'Trail saved to My Trails.') }
-  function addPlace(id: number) { if (trail.ids.includes(id)) { notify('This place is already on your trail.'); return } storeTrail({ ...trail, ids: [...trail.ids,id] }); setSkipUndo(null); notify(`${place(id).name} added to your trail.`) }
+  function addPlace(id: number) { const item = livePlaces.find(p => p.id === id); if (!item) { notify("This place is no longer in the current search. Refresh nearby places."); return } if (trail.ids.includes(id)) { notify('This place is already on your trail.'); return } storeTrail({ ...trail, ids: [...trail.ids,id] }); setSkipUndo(null); notify(`${item.name} added to your trail.`) }
   function removePlace(id: number, skip = false) {
     if (skip) { setSkipDialog(id); return }
     storeTrail({ ...trail, ids: trail.ids.filter(n => n !== id) })
@@ -360,14 +362,14 @@ export default function App() {
     setSession(s => ({ ...s, skipped: [...new Set([...s.skipped,id])] }))
     setSkipDialog(null)
     if (selected === id) setSelected(undefined)
-    notify(`${place(id).name} skipped. Route and estimates updated.`)
+    notify(`${livePlaces.find(p => p.id === id)?.name || "Stop"} skipped. Route and estimates updated.`)
   }
   function undoSkip() {
     if (!skipUndo) return
     storeTrail({ ...trail, ids: [...skipUndo.trailIds] })
     setSession(s => ({ ...s, skipped: [...skipUndo.skippedIds] }))
     setSkipUndo(null)
-    notify(`${place(skipUndo.id).name} restored. Route and estimates recalculated.`)
+    notify(`${livePlaces.find(p => p.id === skipUndo.id)?.name || "Stop"} restored. Route and estimates recalculated.`)
   }
   function move(id: number, direction: number) { const ids = [...trail.ids], i = ids.indexOf(id), j = i + direction; if (j < 0 || j >= ids.length) return; [ids[i],ids[j]] = [ids[j],ids[i]]; storeTrail({ ...trail,ids }); setSkipUndo(null); notify('Stop order and route updated.') }
   function mark(id: number, toggle = false) { const exists = session.visited.includes(id); setSession(s => ({ ...s, visited: exists && toggle ? s.visited.filter(n => n !== id) : [...new Set([...s.visited,id])] })); setSkipUndo(null); notify(exists && toggle ? 'Stop marked not visited.' : 'Stop marked visited.') }
@@ -378,24 +380,32 @@ export default function App() {
     setSession({ visited: [], skipped: [], photos: [], active: false, paused: false, challenge: false }); setSkipUndo(null); setSkipDialog(null); setModal(null); go('journal'); notify(session.visited.length || session.challenge ? 'Exploration recorded in your Journal.' : 'Exploration ended.')
   }
   function send(text: string) {
-    const q = text.trim(); if (!q) return
+    const q = text.trim()
+    if (!q) return
     const lower = q.toLowerCase()
     const intent = readPrompt(q, trail.prefs)
     let response: Message
-    if (/replac|cheaper|closed|less time|shorten|lower.*budget|remix/.test(lower)) {
-      const i = /second|stop 2/.test(lower) ? 1 : /third|stop 3/.test(lower) ? 2 : Math.max(0,trail.ids.findIndex(id => !session.visited.includes(id)))
-      response = { text: `Let’s compare alternatives for ${trail.ids[i] ? place(trail.ids[i]).name : 'your trail'}. I’ll show the effect on the overall route before you apply a change.`, action: 'remix', id: trail.ids[i], reason: /cheap|budget|free/.test(lower) ? remixReasons[2] : /time|shorten/.test(lower) ? remixReasons[1] : remixReasons[0] }
+
+    if (!livePlaces.length) {
+      response = { text: "Nearby places have not loaded yet. Refresh the search or allow location access, then ask again." }
+    } else if (/replac|cheaper|closed|less time|shorten|lower.*budget|remix/.test(lower)) {
+      const index = /second|stop 2/.test(lower) ? 1 : /third|stop 3/.test(lower) ? 2 : Math.max(0, trail.ids.findIndex(id => !session.visited.includes(id)))
+      const id = trail.ids[index]
+      const placeName = id ? livePlaces.find(item => item.id === id)?.name : undefined
+      response = { text: `Let's compare nearby alternatives${placeName ? ` for ${placeName}` : " for your trail"}. The comparison uses current OpenStreetMap place records.`, action: "remix", id, reason: /cheap|budget|free/.test(lower) ? remixReasons[2] : /time|shorten/.test(lower) ? remixReasons[1] : remixReasons[0] }
     } else if (/why|explain/.test(lower) && trail.ids.length) {
-      const p = place(trail.ids.find(id => lower.includes(place(id).name.toLowerCase())) || trail.ids[0])
-      response = { text: `${p.name} is a ${p.category.toLowerCase()} stop with roughly ${time(p.duration)} on site and ${p.cost ? `an estimated spend of ${money(p.cost)}` : 'no estimated entry cost'}. Its position helps connect the other stops within your walking or travel range.`, action: 'map' }
+      const named = livePlaces.find(item => trail.ids.includes(item.id) && lower.includes(item.name.toLowerCase()))
+      const p = named || livePlaces.find(item => item.id === trail.ids[0])
+      response = p ? { text: `${p.name} is listed as ${p.category.toLowerCase()}. Suggested visit: ${time(p.duration)}. Listed fee: ${money(p.cost)}. Opening hours: ${p.hours}. Some records are incomplete.`, action: "map" } : { text: "I cannot find that stop in the current nearby-place result. Refresh the place search first." }
     } else if (/plan|trail|hour|minute|under|₹|budget|group|walk/.test(lower)) {
-      const result = compose(intent)
-      response = { text: result.ids.length ? `I found ${result.ids.length} demo stops for ${time(intent.duration)} and a ${intent.budget ? money(intent.budget) : 'free'} budget${intent.group === 'Group' ? ' for your group' : ''}: ${result.ids.map(id => place(id).name).join(', ')}. Review the preferences and build the route.` : 'Nothing fits all those limits in the demo collection. Try a slightly longer outing or increase the distance in the planner.', action: 'plan', query: q }
+      const result = compose(intent, origin)
+      response = { text: result.ids.length ? `I found ${result.ids.length} nearby places: ${result.ids.map(id => livePlaces.find(p => p.id === id)?.name || "Place").join(", ")}. Some places do not publish fees or opening hours, so check those details before visiting.` : "No nearby places fit those limits. Try more time, a wider distance, or another interest.", action: "plan", query: q }
     } else {
-      const p = [...places].sort((a,b) => a.km - b.km).find(item => intent.interests.some(c => matchesCategory(item,c))) || places[0]
-      response = { text: `Try ${p.name} in ${p.area}. ${p.desc} It’s about ${p.km} km from the demo city centre and ${p.cost ? `costs around ${money(p.cost)}` : 'free to explore'}.`, id: p.id }
+      const p = [...livePlaces].sort((a,b) => a.km - b.km).find(item => intent.interests.some(c => matchesCategory(item,c))) || livePlaces[0]
+      response = { text: `Try ${p.name} in ${p.area}. ${p.desc} It is ${p.km.toFixed(1)} km from your search point. Listed fee: ${money(p.cost)}.`, id: p.id }
     }
-    setMessages(prev => [...prev, { text: q, user: true }, response]); setChatInput('')
+    setMessages(prev => [...prev, { text: q, user: true }, response])
+    setChatInput("")
   }
 
   const statusLabel = (p: Place) => p.hours === "Not listed" ? "Hours not listed" : "Hours listed by OpenStreetMap"
@@ -544,7 +554,7 @@ export default function App() {
           {upcoming && <p className="mt-4 border-t border-line pt-3 text-muted"><strong className="text-ink">Next:</strong> {upcoming.name}</p>}</div>}
           {!current && <div className={`${panel} p-5`}><h2 className={title}>No stops left</h2><p className="my-3 text-muted">Finish your outing to keep a record of your visited stops.</p><button className={primary} onClick={finish}>Finish and open Journal <Icon name="arrow" size={17}/></button></div>}
           {session.skipped.length > 0 && current && <button className={secondary} onClick={() => openRemix(current.id,remixReasons[3])}><Icon name="shuffle" size={17}/> Adapt the remaining route</button>}
-          {skipUndo && <div className={`${panel} flex flex-wrap items-center justify-between gap-3 p-4`}><div><p className="font-semibold">{place(skipUndo.id).name} was skipped.</p><p className="text-sm text-muted">Your route, time and spend estimates have been updated.</p></div><button className={textButton} onClick={undoSkip}><Icon name="back" size={16}/> Undo skip</button></div>}
+          {skipUndo && <div className={`${panel} flex flex-wrap items-center justify-between gap-3 p-4`}><div><p className="font-semibold">{livePlaces.find(p => p.id === skipUndo.id)?.name || "Stop"} was skipped.</p><p className="text-sm text-muted">Your route, time and spend estimates have been updated.</p></div><button className={textButton} onClick={undoSkip}><Icon name="back" size={16}/> Undo skip</button></div>}
           <div className={`${panel} p-5`}><div className="flex items-center gap-2 font-display text-lg font-extrabold text-brand"><Icon name="camera" size={20}/> Discovery challenge</div><p className="my-3 text-muted">Find an interesting detail at the current stop. Challenge completion is recorded in your local journal; no sample photo is generated.</p><button className={secondary} disabled={session.challenge || session.paused} onClick={() => { setSession(s => ({ ...s,challenge:true,photos:[] })); notify('Discovery challenge completed.') }}><Icon name="check" size={16}/>{session.challenge ? 'Challenge completed' : 'Complete challenge'}</button></div>
           </div>
         </div>
@@ -591,7 +601,7 @@ export default function App() {
     {modal === 'location' && <Modal title="Choose a starting point" onClose={() => setModal(null)}><p className="mb-4 text-muted">This demo covers central Bengaluru. The starting point is used for new trails.</p><div className="grid gap-2">{starts.map(start => <button key={start} aria-pressed={profile.prefs.start === start} className={`${secondary} justify-start ${profile.prefs.start === start ? 'border-brand! bg-wash!' : ''}`} onClick={() => { setProfile({ ...profile,prefs:{ ...profile.prefs,start } }); setDraft(d => ({ ...d,start })); setModal(null); notify('Default starting point updated.') }}><Icon name={profile.prefs.start === start ? 'check' : 'pin'} size={17}/>{start}</button>)}</div></Modal>}
     {modal === 'share' && <Modal title="Share your trail" onClose={() => setModal(null)}><p className="mb-3 text-muted">Share a link to this demo itinerary. Only the trail name and stop list are in the link.</p><label className="grid gap-2 font-semibold">Trail link<input className={input} readOnly value={shareLink} onFocus={e => e.currentTarget.select()}/></label><button className={`${primary} mt-4`} onClick={async () => { try { await navigator.clipboard.writeText(profile.sharing ? `${profile.name} shared ${trail.name}: ${shareLink}` : shareLink); setModal(null); notify('Trail link copied.') } catch { notify('Could not copy automatically. Select the link and copy it manually.') } }}>Copy link</button></Modal>}
     {modal === 'end' && <Modal title="End this exploration?" onClose={() => setModal(null)}><p className="mb-4 leading-6 text-muted">Any visited stops and challenge photos will be added to your Journal. Unvisited stops remain on your trail.</p><div className="flex flex-wrap gap-2"><button className={secondary} onClick={() => setModal(null)}>Keep exploring</button><button className={primary} onClick={finish}>End exploration</button></div></Modal>}
-    {skipDialog !== null && <Modal title="Skip this stop?" onClose={() => setSkipDialog(null)}><p className="mb-4 leading-6 text-muted">Remove {place(skipDialog).name} from the active route? Your remaining distance, travel time and estimated spend will recalculate. You can undo this change afterwards.</p><div className="flex flex-wrap gap-2"><button className={primary} onClick={confirmSkip}>Confirm skip</button><button className={secondary} onClick={() => setSkipDialog(null)}>Cancel</button></div></Modal>}
+    {skipDialog !== null && <Modal title="Skip this stop?" onClose={() => setSkipDialog(null)}><p className="mb-4 leading-6 text-muted">Remove {livePlaces.find(p => p.id === skipDialog)?.name || "this stop"} from the active route? Your remaining distance, travel time and estimated spend will recalculate. You can undo this change afterwards.</p><div className="flex flex-wrap gap-2"><button className={primary} onClick={confirmSkip}>Confirm skip</button><button className={secondary} onClick={() => setSkipDialog(null)}>Cancel</button></div></Modal>}
     {modal === 'remix' && (() => {
       const prev = replace ? place(replace) : undefined
       const options = places.filter(p => !trail.ids.includes(p.id)).map(p => {
