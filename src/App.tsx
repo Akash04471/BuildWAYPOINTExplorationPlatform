@@ -137,6 +137,8 @@ export default function App() {
   const [modal, setModal] = useState<'location' | 'remix' | 'share' | 'end' | null>(null)
   const [replace, setReplace] = useState<number | undefined>()
   const [reason, setReason] = useState(remixReasons[0])
+  const [skipUndo, setSkipUndo] = useState<{ id: number; trailIds: number[]; skippedIds: number[] } | null>(null)
+  const [skipDialog, setSkipDialog] = useState<number | null>(null)
   const [remixInterest, setRemixInterest] = useState('Nature')
   const [mapList, setMapList] = useState(false)
   const [scenic, setScenic] = useState(false)
@@ -162,7 +164,7 @@ export default function App() {
 
   function notify(text: string) { setToast(text); window.clearTimeout(toastTimer.current); toastTimer.current = window.setTimeout(() => setToast(''), 3200) }
   function go(next: View) { setView(next); setSelected(undefined); window.scrollTo({ top: 0 }); window.requestAnimationFrame(() => headingRef.current?.focus({ preventScroll: true })) }
-  function setTrail(t: Trail) { storeTrail(t); setSession({ visited: [], skipped: [], photos: [], active: false, paused: false, challenge: false }); setScenic(false) }
+  function setTrail(t: Trail) { storeTrail(t); setSession({ visited: [], skipped: [], photos: [], active: false, paused: false, challenge: false }); setScenic(false); setSkipUndo(null) }
   function plan(text = '') { setChat(false); setDraft(text ? readPrompt(text, profile.prefs) : profile.prefs); setStep(0); go('plan') }
   function startGeneration(prefs: Prefs) { setGeneration(compose(prefs)); setDraft(prefs); setPhase(0); go('generate') }
   useEffect(() => {
@@ -180,10 +182,33 @@ export default function App() {
 
   function savePlace(id: number) { const exists = savedPlaces.includes(id); setSavedPlaces(prev => exists ? prev.filter(n => n !== id) : [...prev,id]); notify(exists ? 'Place removed from your Journal.' : 'Place saved to your Journal.') }
   function saveTrail() { setSavedTrails(prev => isSavedTrail ? prev.filter(t => trailKey(t) !== trailKey(trail)) : [trail,...prev]); notify(isSavedTrail ? 'Trail removed from your saved list.' : 'Trail saved to My Trails.') }
-  function addPlace(id: number) { if (trail.ids.includes(id)) { notify('This place is already on your trail.'); return } storeTrail({ ...trail, ids: [...trail.ids,id] }); notify(`${place(id).name} added to your trail.`) }
-  function removePlace(id: number, skip = false) { storeTrail({ ...trail, ids: trail.ids.filter(n => n !== id) }); if (selected === id) setSelected(undefined); if (skip) setSession(s => ({ ...s, skipped: [...s.skipped,id] })); notify(skip ? 'Stop skipped. Your remaining route is updated.' : 'Stop removed. Your route is updated.') }
-  function move(id: number, direction: number) { const ids = [...trail.ids], i = ids.indexOf(id), j = i + direction; if (j < 0 || j >= ids.length) return; [ids[i],ids[j]] = [ids[j],ids[i]]; storeTrail({ ...trail,ids }); notify('Stop order and route updated.') }
-  function mark(id: number, toggle = false) { const exists = session.visited.includes(id); setSession(s => ({ ...s, visited: exists && toggle ? s.visited.filter(n => n !== id) : [...new Set([...s.visited,id])] })); notify(exists && toggle ? 'Stop marked not visited.' : 'Stop marked visited.') }
+  function addPlace(id: number) { if (trail.ids.includes(id)) { notify('This place is already on your trail.'); return } storeTrail({ ...trail, ids: [...trail.ids,id] }); setSkipUndo(null); notify(`${place(id).name} added to your trail.`) }
+  function removePlace(id: number, skip = false) {
+    if (skip) { setSkipDialog(id); return }
+    storeTrail({ ...trail, ids: trail.ids.filter(n => n !== id) })
+    setSkipUndo(null)
+    if (selected === id) setSelected(undefined)
+    notify('Stop removed. Your route is updated.')
+  }
+  function confirmSkip() {
+    if (skipDialog === null) return
+    const id = skipDialog
+    setSkipUndo({ id, trailIds: [...trail.ids], skippedIds: [...session.skipped] })
+    storeTrail({ ...trail, ids: trail.ids.filter(n => n !== id) })
+    setSession(s => ({ ...s, skipped: [...new Set([...s.skipped,id])] }))
+    setSkipDialog(null)
+    if (selected === id) setSelected(undefined)
+    notify(`${place(id).name} skipped. Route and estimates updated.`)
+  }
+  function undoSkip() {
+    if (!skipUndo) return
+    storeTrail({ ...trail, ids: [...skipUndo.trailIds] })
+    setSession(s => ({ ...s, skipped: [...skipUndo.skippedIds] }))
+    setSkipUndo(null)
+    notify(`${place(skipUndo.id).name} restored. Route and estimates recalculated.`)
+  }
+  function move(id: number, direction: number) { const ids = [...trail.ids], i = ids.indexOf(id), j = i + direction; if (j < 0 || j >= ids.length) return; [ids[i],ids[j]] = [ids[j],ids[i]]; storeTrail({ ...trail,ids }); setSkipUndo(null); notify('Stop order and route updated.') }
+  function mark(id: number, toggle = false) { const exists = session.visited.includes(id); setSession(s => ({ ...s, visited: exists && toggle ? s.visited.filter(n => n !== id) : [...new Set([...s.visited,id])] })); setSkipUndo(null); notify(exists && toggle ? 'Stop marked not visited.' : 'Stop marked visited.') }
   function openRemix(id?: number, why = remixReasons[0]) { setReplace(id ?? (view === 'live' ? current?.id : trail.ids.find(n => !session.visited.includes(n)))); setReason(why); setModal('remix') }
   function launch() { setSession(s => ({ ...s, active: true, paused: false })); go('live') }
   function finish() {
@@ -345,6 +370,7 @@ export default function App() {
           {upcoming && <p className="mt-4 border-t border-line pt-3 text-muted"><strong className="text-ink">Next:</strong> {upcoming.name}</p>}</div>}
           {!current && <div className={`${panel} p-5`}><h2 className={title}>No stops left</h2><p className="my-3 text-muted">Finish your outing to keep a record of your visited stops.</p><button className={primary} onClick={finish}>Finish and open Journal <Icon name="arrow" size={17}/></button></div>}
           {session.skipped.length > 0 && current && <button className={secondary} onClick={() => openRemix(current.id,remixReasons[3])}><Icon name="shuffle" size={17}/> Adapt the remaining route</button>}
+          {skipUndo && <div className={`${panel} flex flex-wrap items-center justify-between gap-3 p-4`}><div><p className="font-semibold">{place(skipUndo.id).name} was skipped.</p><p className="text-sm text-muted">Your route, time and spend estimates have been updated.</p></div><button className={textButton} onClick={undoSkip}><Icon name="back" size={16}/> Undo skip</button></div>}
           <div className={`${panel} p-5`}><div className="flex items-center gap-2 font-display text-lg font-extrabold text-brand"><Icon name="camera" size={20}/> Discovery challenge</div><p className="my-3 text-muted">Find an interesting architectural or natural detail. Complete the challenge to add a sample photograph to your journal.</p><button className={secondary} disabled={session.challenge || session.paused} onClick={() => { const id = current?.id ?? session.visited[0] ?? 1; setSession(s => ({ ...s,challenge:true,photos:[...new Set([...s.photos,id])] })); notify('Challenge complete. Sample photo added.') }}><Icon name="check" size={16}/>{session.challenge ? 'Challenge completed' : 'Complete challenge'}</button></div>
           </div>
         </div>
@@ -391,6 +417,7 @@ export default function App() {
     {modal === 'location' && <Modal title="Choose a starting point" onClose={() => setModal(null)}><p className="mb-4 text-muted">This demo covers central Bengaluru. The starting point is used for new trails.</p><div className="grid gap-2">{starts.map(start => <button key={start} aria-pressed={profile.prefs.start === start} className={`${secondary} justify-start ${profile.prefs.start === start ? 'border-brand! bg-wash!' : ''}`} onClick={() => { setProfile({ ...profile,prefs:{ ...profile.prefs,start } }); setDraft(d => ({ ...d,start })); setModal(null); notify('Default starting point updated.') }}><Icon name={profile.prefs.start === start ? 'check' : 'pin'} size={17}/>{start}</button>)}</div></Modal>}
     {modal === 'share' && <Modal title="Share your trail" onClose={() => setModal(null)}><p className="mb-3 text-muted">Share a link to this demo itinerary. Only the trail name and stop list are in the link.</p><label className="grid gap-2 font-semibold">Trail link<input className={input} readOnly value={shareLink} onFocus={e => e.currentTarget.select()}/></label><button className={`${primary} mt-4`} onClick={async () => { try { await navigator.clipboard.writeText(profile.sharing ? `${profile.name} shared ${trail.name}: ${shareLink}` : shareLink); setModal(null); notify('Trail link copied.') } catch { notify('Could not copy automatically. Select the link and copy it manually.') } }}>Copy link</button></Modal>}
     {modal === 'end' && <Modal title="End this exploration?" onClose={() => setModal(null)}><p className="mb-4 leading-6 text-muted">Any visited stops and challenge photos will be added to your Journal. Unvisited stops remain on your trail.</p><div className="flex flex-wrap gap-2"><button className={secondary} onClick={() => setModal(null)}>Keep exploring</button><button className={primary} onClick={finish}>End exploration</button></div></Modal>}
+    {skipDialog !== null && <Modal title="Skip this stop?" onClose={() => setSkipDialog(null)}><p className="mb-4 leading-6 text-muted">Remove {place(skipDialog).name} from the active route? Your remaining distance, travel time and estimated spend will recalculate. You can undo this change afterwards.</p><div className="flex flex-wrap gap-2"><button className={primary} onClick={confirmSkip}>Confirm skip</button><button className={secondary} onClick={() => setSkipDialog(null)}>Cancel</button></div></Modal>}
     {modal === 'remix' && (() => {
       const prev = replace ? place(replace) : undefined
       const options = places.filter(p => !trail.ids.includes(p.id)).map(p => {
