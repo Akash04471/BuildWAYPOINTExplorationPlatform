@@ -97,31 +97,6 @@ function readPrompt(text: string, base: Prefs): Prefs {
   return { ...base, note: text, duration: minutes ? Math.max(10, +minutes[1]) : hour ? Math.round((nums[hour[1]] ?? +hour[1]) * 60) : /quick/.test(q) ? 60 : base.duration, budget: /free|no spend/.test(q) ? 0 : cost ? Number(cost[1].replaceAll(',', '')) : base.budget, interests: interests.length ? interests : base.interests, mood: /peace|calm|relax|slow/.test(q) ? 'Slow & calm' : /spontan|surprise/.test(q) ? 'Surprise me' : base.mood, mode, start, distance: maxKm ? +maxKm[1] : base.distance, group: /group|friends|four people/.test(q) ? 'Group' : /solo|alone/.test(q) ? 'Solo' : base.group }
 }
 
-function compose(prefs: Prefs): Trail {
-  const moodCat = moods.find(m => m.name === prefs.mood)?.cat
-  let best: number[] = [], high = -Infinity
-  function visit(ids: number[]) {
-    const stats = routeStats(ids, prefs)
-    if (stats.cost > prefs.budget || stats.duration > prefs.duration || stats.distance > prefs.distance) return
-    const interest = new Set<string>()
-    const score = ids.reduce((n,id) => {
-      const p = place(id)
-      const hits = prefs.interests.filter(cat => matchesCategory(p,cat))
-      hits.forEach(cat => interest.add(cat))
-      return n + (hits.length ? 4 : 0) + (moodCat && matchesCategory(p,moodCat) ? (prefs.mood === 'Surprise me' ? .7 : 3) : 0) + (prefs.group === 'Group' && [1,3,4,5].includes(id) ? 1 : 0)
-    }, 0) + ids.length * 5 + interest.size * 3 - stats.distance * 1.1
-    if (ids.length && score > high) { best = ids; high = score }
-    if (ids.length < (prefs.duration >= 210 ? 4 : 3)) places.filter(p => !ids.includes(p.id)).forEach(p => visit([...ids,p.id]))
-  }
-  visit([])
-  const name = prefs.mood === 'Slow & calm' ? 'A Slow Bengaluru Escape' : prefs.interests.includes('Food') && prefs.interests.includes('Nature') ? 'The Green & Bean Loop' : prefs.interests.includes('Art & Culture') ? 'The Creative Quarter' : 'Bengaluru, Off Script'
-  return { name, ids: best, prefs }
-}
-
-function initialTrail(): Trail | null {
-  const shared = new URLSearchParams(location.search).get('stops')?.split(',').map(Number).filter(id => places.some(p => p.id === id))
-  return shared?.length ? { ...defaultTrail, name: (new URLSearchParams(location.search).get('trail') || 'Shared Curiosity Trail').slice(0,80), ids: [...new Set(shared)] } : null
-}
 
 function Section({ label, detail, action, children }: { label: string; detail?: string; action?: ReactNode; children: ReactNode }) {
   return <section><div className="mb-4 flex flex-wrap items-end justify-between gap-x-3 gap-y-1"><div><h2 className={title}>{label}</h2>{detail && <p className="mt-1 text-sm leading-6 text-muted">{detail}</p>}</div>{action}</div>{children}</section>
@@ -136,9 +111,9 @@ function PlaceCard({ p, saved, onSave, onOpen }: { p: Place; saved: boolean; onS
   return <article className={`${panel} group relative overflow-hidden`}>
     <button onClick={onOpen} aria-label={`View ${p.name}`} className="block w-full text-left">
       <div className="overflow-hidden"><Photo id={p.id} className="h-[151px] w-full transition-transform duration-500 group-hover:scale-105 md:h-[154px] xl:h-[166px]" /></div>
-      <div className="space-y-2.5 p-4"><div className="flex flex-wrap items-center justify-between gap-1.5"><span className={`rounded-md px-2 py-1 text-xs font-bold ${cat?.tone}`}>{p.category}</span><span className="flex items-center gap-1 text-sm font-bold"><span className="text-[#996008]"><Icon name="star" filled size={14} /></span>{p.rating}</span></div>
+      <div className="space-y-2.5 p-4"><div className="flex flex-wrap items-center justify-between gap-1.5"><span className={`rounded-md px-2 py-1 text-xs font-bold ${cat?.tone}`}>{p.category}</span><span className="text-xs font-semibold text-muted">{p.rating === "Not rated" ? "No verified rating" : `★ ${p.rating}`}</span></div>
       <h3 className="font-display text-[17px] leading-snug font-extrabold tracking-tight">{p.name}</h3>
-      <div className="flex flex-wrap justify-between gap-1 border-t border-line pt-2.5 text-sm text-muted"><span className="flex items-center gap-1"><Icon name="pin" size={15} />{p.km} km away</span><span className="font-semibold text-ink">{money(p.cost)}</span></div></div>
+      <div className="flex flex-wrap justify-between gap-1 border-t border-line pt-2.5 text-sm text-muted"><span className="flex items-center gap-1"><Icon name="pin" size={15} />{p.km.toFixed(1)} km away</span><span className="font-semibold text-ink">{money(p.cost)}</span></div></div>
     </button>
     <button aria-label={`${saved ? 'Unsave' : 'Save'} ${p.name}`} aria-pressed={saved} onClick={onSave} className="absolute right-2.5 top-2.5 grid size-11 place-items-center rounded-full bg-white text-brand shadow-md hover:bg-wash"><Icon name="bookmark" size={18} filled={saved}/></button>
   </article>
@@ -154,15 +129,31 @@ function Modal({ title: heading, onClose, children }: { title: string; onClose: 
 }
 
 export default function App() {
-  const [shared] = useState(initialTrail)
-  const [view, setView] = useState<View>(shared ? 'trails' : 'discover')
+  const [shared] = useState(() => {
+    const params = new URLSearchParams(location.search)
+    const ids = params.get('stops')?.split(',').map(Number).filter(Number.isSafeInteger) || []
+    return ids.length ? { ...defaultTrail, name: (params.get('trail') || "Shared nearby trail").slice(0,80), ids: [...new Set(ids)] } : null
+  })
+  const [view, setView] = useState<View>('discover')
   const [storedTrail, storeTrail] = useStored<Trail>('working-trail', defaultTrail)
-  const trail = shared && !storedTrail.ids.length ? shared : storedTrail
-  useEffect(() => { if (shared) storeTrail(shared) }, [shared])
+  const trail = storedTrail
   const [savedPlaces, setSavedPlaces] = useStored<number[]>('saved-places', [])
   const [savedTrails, setSavedTrails] = useStored<Trail[]>('saved-trails', [])
   const [history, setHistory] = useStored<Entry[]>('history', [])
-  const [profile, setProfile] = useStored('preferences', { name: 'Alex Morgan', prefs: defaultPrefs, reminders: false, sharing: false, largeMap: false })
+  const [profile, setProfile] = useStored('preferences', { name: 'Explorer', prefs: defaultPrefs, reminders: false, sharing: false, largeMap: false })
+  const [origin, setOrigin] = useState<GeoPoint>(DEFAULT_ORIGIN)
+  const [locationStatus, setLocationStatus] = useState("Using the central Bengaluru search area")
+  const [locationError, setLocationError] = useState("")
+  const [livePlaces, setLivePlacesState] = useState<Place[]>([])
+  const [placesLoading, setPlacesLoading] = useState(true)
+  const [placesError, setPlacesError] = useState("")
+  const [placesCached, setPlacesCached] = useState(false)
+  const [weather, setWeather] = useState<CurrentWeather | null>(null)
+  const [weatherLoading, setWeatherLoading] = useState(true)
+  const [weatherError, setWeatherError] = useState("")
+  const [routeData, setRouteData] = useState<{ key: string; route: RoadRoute } | null>(null)
+  const [routeLoading, setRouteLoading] = useState(false)
+  const [routeError, setRouteError] = useState("")
   const [session, setSession] = useStored('session', { visited: [] as number[], skipped: [] as number[], photos: [] as number[], active: false, paused: false, challenge: false })
   const [draft, setDraft] = useState<Prefs>(profile.prefs)
   const [step, setStep] = useState(0)
@@ -188,21 +179,137 @@ export default function App() {
   const toastTimer = useRef<number | undefined>(undefined)
   const [chat, setChat] = useState(false)
   const [chatInput, setChatInput] = useState('')
-  const [messages, setMessages] = useState<Message[]>([{ text: 'Tell me how much time you have, what you like, or what you’d change about your trail. I’ll work with the Bengaluru demo collection.' }])
+  const [messages, setMessages] = useState<Message[]>([{ text: 'Ask for nearby places, help adapting a trail, or an explanation of the route. Recommendations use the live places currently loaded from OpenStreetMap.' }])
   const chatLog = useRef<HTMLDivElement>(null)
   const headingRef = useRef<HTMLDivElement>(null)
   const chatToggle = useRef<HTMLButtonElement>(null)
   const chatField = useRef<HTMLInputElement>(null)
-  const stats = routeStats(trail.ids, trail.prefs, scenic)
-  const remaining = trail.ids.filter(id => !session.visited.includes(id))
-  const lastVisited = session.visited.at(-1)
-  const liveOrigin = lastVisited ? place(lastVisited).point : origins[Math.max(0, starts.indexOf(trail.prefs.start))]
-  const liveStats = routeStats(remaining, trail.prefs, scenic, liveOrigin)
-  const current = remaining[0] ? place(remaining[0]) : undefined
-  const upcoming = remaining[1] ? place(remaining[1]) : undefined
+  const validIds = new Set(livePlaces.map(p => p.id))
+  const remaining = trail.ids.filter(id => !session.visited.includes(id) && validIds.has(id))
+  const lastVisited = [...session.visited].reverse().find(id => validIds.has(id))
+  const liveOrigin: GeoPoint = lastVisited ? { lat: place(lastVisited).lat, lon: place(lastVisited).lon, label: place(lastVisited).name } : origin
+  const activeRouteIds = view === 'live' ? remaining : trail.ids.filter(id => validIds.has(id))
+  const activeRouteOrigin = view === 'live' ? liveOrigin : origin
+  const routeKey = `${activeRouteIds.join(",")}|${activeRouteOrigin.lat.toFixed(5)},${activeRouteOrigin.lon.toFixed(5)}|${trail.prefs.mode}`
+  const matchingRoute = routeData?.key === routeKey ? routeData.route : null
+  const statsBase = routeStats(trail.ids.filter(id => validIds.has(id)), trail.prefs, scenic, origin)
+  const stats = matchingRoute && view !== 'live' ? {
+    ...statsBase,
+    legs: matchingRoute.legs.map(leg => leg.distanceKm),
+    distance: matchingRoute.distanceKm,
+    travel: matchingRoute.durationMinutes,
+    duration: matchingRoute.durationMinutes + trail.ids.reduce((sum,id) => sum + (livePlaces.find(p => p.id === id)?.duration || 0),0),
+  } : statsBase
+  const liveBase = routeStats(remaining, trail.prefs, scenic, liveOrigin)
+  const liveStats = matchingRoute && view === 'live' ? {
+    ...liveBase,
+    legs: matchingRoute.legs.map(leg => leg.distanceKm),
+    distance: matchingRoute.distanceKm,
+    travel: matchingRoute.durationMinutes,
+    duration: matchingRoute.durationMinutes + remaining.reduce((sum,id) => sum + (livePlaces.find(p => p.id === id)?.duration || 0),0),
+  } : liveBase
+  const current = remaining[0] ? livePlaces.find(p => p.id === remaining[0]) : undefined
+  const upcoming = remaining[1] ? livePlaces.find(p => p.id === remaining[1]) : undefined
   const progress = trail.ids.length ? Math.round(trail.ids.filter(id => session.visited.includes(id)).length / trail.ids.length * 100) : 0
   const trailKey = (t: Trail) => `${t.name}:${t.ids.join(',')}`
   const isSavedTrail = savedTrails.some(t => trailKey(t) === trailKey(trail))
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    setPlacesLoading(true)
+    setPlacesError("")
+    fetchNearbyPlaces(origin, { signal: controller.signal })
+      .then(result => {
+        if (!active) return
+        setLivePlaces(result.places)
+        setLivePlacesState(result.places)
+        setPlacesCached(result.cached)
+        setPlacesLoading(false)
+        if (!result.places.length) {
+          setPlacesError("No named places were returned for this area. Try moving the search point or refreshing.")
+          storeTrail({ ...trail, ids: [] })
+          setSession(s => ({ ...s, visited: [], skipped: [], photos: [] }))
+          return
+        }
+        const available = new Set(result.places.map(p => p.id))
+        const sharedIds = shared?.ids.filter(id => available.has(id)) || []
+        const storedIds = trail.ids.filter(id => available.has(id))
+        const recommended = compose(profile.prefs, origin).ids
+        const ids = sharedIds.length ? sharedIds : storedIds.length ? storedIds : recommended
+        const nextTrail = { ...trail, name: sharedIds.length ? shared?.name || trail.name : storedIds.length ? trail.name : "Nearby discoveries", ids }
+        storeTrail(nextTrail)
+        setSession(s => ({ ...s, visited: s.visited.filter(id => available.has(id)), skipped: s.skipped.filter(id => available.has(id)), photos: s.photos.filter(id => available.has(id)) }))
+        setSavedPlaces(prev => prev.filter(id => available.has(id)))
+        setSavedTrails(prev => prev.map(t => ({ ...t, ids: t.ids.filter(id => available.has(id)) })).filter(t => t.ids.length > 0))
+        setHistory(prev => prev.map(entry => ({ ...entry, trail: { ...entry.trail, ids: entry.trail.ids.filter(id => available.has(id)) }, visited: entry.visited.filter(id => available.has(id)), photos: entry.photos.filter(id => available.has(id)) })).filter(entry => entry.visited.length > 0))
+        if (ids.length) setView("trails")
+      })
+      .catch(error => {
+        if (!active || error?.name === "AbortError") return
+        setPlacesError(error instanceof Error ? error.message : "Nearby places could not be loaded.")
+        setPlacesLoading(false)
+        setLivePlaces([])
+        setLivePlacesState([])
+      })
+    return () => { active = false; controller.abort() }
+  }, [origin.lat, origin.lon])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+    setWeatherLoading(true)
+    setWeatherError("")
+    fetchCurrentWeather(origin, controller.signal)
+      .then(result => { if (active) { setWeather(result); setWeatherLoading(false) } })
+      .catch(error => { if (active && error?.name !== "AbortError") { setWeatherError(error instanceof Error ? error.message : "Weather is unavailable."); setWeatherLoading(false) } })
+    return () => { active = false; controller.abort() }
+  }, [origin.lat, origin.lon])
+
+  useEffect(() => {
+    const ids = activeRouteIds.filter(id => validIds.has(id))
+    const key = `${ids.join(",")}|${activeRouteOrigin.lat.toFixed(5)},${activeRouteOrigin.lon.toFixed(5)}|${trail.prefs.mode}`
+    if (ids.length === 0) { setRouteData(null); setRouteError(""); setRouteLoading(false); return }
+    if (trail.prefs.mode === "Public Transport") {
+      setRouteData(null)
+      setRouteError("Public-transport directions are not available from the current routing provider. Showing straight-line distance estimates.")
+      setRouteLoading(false)
+      return
+    }
+    const points = [activeRouteOrigin, ...ids.map(id => {
+      const p = livePlaces.find(item => item.id === id)!
+      return { lat: p.lat, lon: p.lon, label: p.name }
+    })]
+    const controller = new AbortController()
+    setRouteLoading(true)
+    setRouteError("")
+    fetchRoadRoute(points, trail.prefs.mode, controller.signal)
+      .then(result => { if (!controller.signal.aborted) { setRouteData({ key, route: result }); setRouteLoading(false) } })
+      .catch(error => { if (!controller.signal.aborted && error?.name !== "AbortError") { setRouteData(null); setRouteError(error instanceof Error ? error.message : "Road routing is unavailable."); setRouteLoading(false) } })
+    return () => controller.abort()
+  }, [view, trail.ids.join(","), remaining.join(","), origin.lat, origin.lon, liveOrigin.lat, liveOrigin.lon, trail.prefs.mode, livePlaces.length])
+
+  function requestCurrentLocation() {
+    setLocationError("")
+    if (!navigator.geolocation) { setLocationError("This browser does not provide location access."); return }
+    setLocationStatus("Waiting for location permission…")
+    navigator.geolocation.getCurrentPosition(
+      position => {
+        const next: GeoPoint = { lat: position.coords.latitude, lon: position.coords.longitude, label: "Your current location" }
+        setOrigin(next)
+        setLocationStatus("Using your current device location")
+        setProfile(prev => ({ ...prev, prefs: { ...prev.prefs, start: starts[1] } }))
+        setDraft(prev => ({ ...prev, start: starts[1] }))
+        setModal(null)
+        notify("Location updated. Refreshing nearby places and weather.")
+      },
+      error => {
+        setLocationStatus("Using the central Bengaluru search area")
+        setLocationError(error.code === error.PERMISSION_DENIED ? "Location permission was denied. You can continue with the Bengaluru search area." : "Your current location could not be read. Try again or continue with Bengaluru.")
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 },
+    )
+  }
 
   function notify(text: string) { setToast(text); window.clearTimeout(toastTimer.current); toastTimer.current = window.setTimeout(() => setToast(''), 3200) }
   function go(next: View) { setView(next); setSelected(undefined); window.scrollTo({ top: 0 }); window.requestAnimationFrame(() => headingRef.current?.focus({ preventScroll: true })) }
