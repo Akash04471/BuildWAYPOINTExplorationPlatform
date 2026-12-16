@@ -5,7 +5,7 @@ import { fetchCurrentWeather, fetchNearbyPlaces, fetchRoadRoute, type CurrentWea
 type View = 'discover' | 'plan' | 'generate' | 'trails' | 'map' | 'journal' | 'profile' | 'live'
 type Prefs = { start: string; duration: number; budget: number; interests: string[]; mood: string; mode: string; distance: number; group: string; note: string }
 type Trail = { name: string; ids: number[]; prefs: Prefs }
-type Entry = { trail: Trail; visited: number[]; date: string; photos: number[]; challenge: boolean }
+type Entry = { trail: Trail; visited: number[]; date: string; photos: number[]; challenge: boolean; placeSnapshots?: Place[] }
 type Message = { text: string; user?: boolean; action?: 'plan' | 'remix' | 'map'; query?: string; id?: number; reason?: string }
 const DEFAULT_ORIGIN: GeoPoint = { lat: 12.976, lon: 77.606, label: "Bengaluru · Central search area" }
 const starts = [DEFAULT_ORIGIN.label, "My current location"]
@@ -48,39 +48,41 @@ function routeStats(ids: number[], prefs: Prefs, scenic = false, start: GeoPoint
   const speed = ({ Walking: 4.5, Cycling: 11, Driving: 21 } as Record<string, number>)[prefs.mode] || 4.5
   const travel = Math.ceil(distance / speed * 60)
   const fees = selected.map(p => p.cost)
-  const cost = fees.every((fee): fee is number => fee !== null) ? fees.reduce((sum, fee) => sum + fee, 0) : null
+  const cost = selected.length > 0 && fees.every((fee): fee is number => fee !== null) ? fees.reduce((sum, fee) => sum + fee, 0) : null
   return { legs, distance, travel, duration: travel + selected.reduce((sum,p) => sum + p.duration, 0), cost }
 }
 
 function compose(prefs: Prefs, origin: GeoPoint = DEFAULT_ORIGIN): Trail {
   const moodCat = moods.find(m => m.name === prefs.mood)?.cat
-  let best: number[] = [], high = -Infinity
-  function visit(ids: number[]) {
-    const stats = routeStats(ids, prefs, false, origin)
-    if (stats.cost !== null && stats.cost > prefs.budget) return
-    if (stats.duration > prefs.duration || stats.distance > prefs.distance) return
-    const interest = new Set<string>()
-    const score = ids.reduce((n,id) => {
-      const p = places.find(item => item.id === id)
-      if (!p) return n
-      const hits = prefs.interests.filter(cat => matchesCategory(p,cat))
-      hits.forEach(cat => interest.add(cat))
-      return n + (hits.length ? 4 : 0) + (moodCat && matchesCategory(p,moodCat) ? (prefs.mood === 'Surprise me' ? .7 : 3) : 0)
-    }, 0) + ids.length * 5 + interest.size * 3 - stats.distance * 1.1
-    if (ids.length && score > high) { best = ids; high = score }
-    if (ids.length < (prefs.duration >= 210 ? 4 : 3)) {
-      places.filter(p => !ids.includes(p.id)).forEach(p => visit([...ids,p.id]))
+  const maxStops = prefs.duration >= 210 ? 4 : 3
+  const selected: number[] = []
+  const candidates = [...places].sort((a,b) => {
+    const aMatch = prefs.interests.some(cat => matchesCategory(a,cat)) ? 1 : 0
+    const bMatch = prefs.interests.some(cat => matchesCategory(b,cat)) ? 1 : 0
+    const aMood = moodCat && matchesCategory(a,moodCat) ? 1 : 0
+    const bMood = moodCat && matchesCategory(b,moodCat) ? 1 : 0
+    return (bMatch * 4 + bMood * 2 - b.km * .15) - (aMatch * 4 + aMood * 2 - a.km * .15)
+  })
+  for (let pass = 0; pass < maxStops; pass += 1) {
+    let chosen: Place | undefined
+    let chosenScore = -Infinity
+    for (const candidate of candidates) {
+      if (selected.includes(candidate.id)) continue
+      const nextIds = [...selected, candidate.id]
+      const stats = routeStats(nextIds, prefs, false, origin)
+      if (stats.distance > prefs.distance || stats.duration > prefs.duration) continue
+      if (stats.cost !== null && stats.cost > prefs.budget) continue
+      const categoryMatch = prefs.interests.some(cat => matchesCategory(candidate,cat)) ? 4 : 0
+      const moodMatch = moodCat && matchesCategory(candidate,moodCat) ? 2 : 0
+      const variety = new Set(nextIds.map(id => place(id).category)).size
+      const score = categoryMatch + moodMatch + variety * 1.5 - stats.distance * .8 - candidate.duration * .02
+      if (score > chosenScore) { chosen = candidate; chosenScore = score }
     }
+    if (!chosen) break
+    selected.push(chosen.id)
   }
-  visit([])
   const name = prefs.mood === 'Slow & calm' ? 'A Nearby Slow Escape' : prefs.interests.includes('Food') && prefs.interests.includes('Nature') ? 'The Nearby Green & Bean Loop' : prefs.interests.includes('Art & Culture') ? 'The Creative Quarter' : 'Nearby, Off Script'
-  return { name, ids: best, prefs }
-}
-
-function initialTrail(): Trail | null {
-  const params = new URLSearchParams(location.search)
-  const ids = params.get('stops')?.split(',').map(Number).filter(Number.isSafeInteger) || []
-  return ids.length ? { ...defaultTrail, name: (params.get('trail') || 'Shared Nearby Trail').slice(0,80), ids: [...new Set(ids)] } : null
+  return { name, ids: selected, prefs }
 }
 
 function readPrompt(text: string, base: Prefs): Prefs {
@@ -148,6 +150,7 @@ export default function App() {
   const [placesLoading, setPlacesLoading] = useState(true)
   const [placesError, setPlacesError] = useState("")
   const [placesCached, setPlacesCached] = useState(false)
+  const [placesRefreshNonce, setPlacesRefreshNonce] = useState(0)
   const [weather, setWeather] = useState<CurrentWeather | null>(null)
   const [weatherLoading, setWeatherLoading] = useState(true)
   const [weatherError, setWeatherError] = useState("")
@@ -219,7 +222,7 @@ export default function App() {
     let active = true
     setPlacesLoading(true)
     setPlacesError("")
-    fetchNearbyPlaces(origin, { signal: controller.signal })
+    fetchNearbyPlaces(origin, { signal: controller.signal, forceRefresh: placesRefreshNonce > 0 })
       .then(result => {
         if (!active) return
         setLivePlaces(result.places)
@@ -227,6 +230,8 @@ export default function App() {
         setPlacesCached(result.cached)
         setPlacesLoading(false)
         if (!result.places.length) {
+          setLivePlaces([])
+          setLivePlacesState([])
           setPlacesError("No named places were returned for this area. Try moving the search point or refreshing.")
           storeTrail({ ...trail, ids: [] })
           setSession(s => ({ ...s, visited: [], skipped: [], photos: [] }))
@@ -240,9 +245,7 @@ export default function App() {
         const nextTrail = { ...trail, name: sharedIds.length ? shared?.name || trail.name : storedIds.length ? trail.name : "Nearby discoveries", ids }
         storeTrail(nextTrail)
         setSession(s => ({ ...s, visited: s.visited.filter(id => available.has(id)), skipped: s.skipped.filter(id => available.has(id)), photos: s.photos.filter(id => available.has(id)) }))
-        setSavedPlaces(prev => prev.filter(id => available.has(id)))
-        setSavedTrails(prev => prev.map(t => ({ ...t, ids: t.ids.filter(id => available.has(id)) })).filter(t => t.ids.length > 0))
-        setHistory(prev => prev.map(entry => ({ ...entry, trail: { ...entry.trail, ids: entry.trail.ids.filter(id => available.has(id)) }, visited: entry.visited.filter(id => available.has(id)), photos: entry.photos.filter(id => available.has(id)) })).filter(entry => entry.visited.length > 0))
+        // Saved places, saved trails, and historical visits are retained across search areas.
         if (ids.length) setView("trails")
       })
       .catch(error => {
@@ -251,9 +254,10 @@ export default function App() {
         setPlacesLoading(false)
         setLivePlaces([])
         setLivePlacesState([])
+        setLivePlaces([])
       })
     return () => { active = false; controller.abort() }
-  }, [origin.lat, origin.lon])
+  }, [origin.lat, origin.lon, placesRefreshNonce])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -315,13 +319,22 @@ export default function App() {
   function go(next: View) { setView(next); setSelected(undefined); window.scrollTo({ top: 0 }); window.requestAnimationFrame(() => headingRef.current?.focus({ preventScroll: true })) }
   function setTrail(t: Trail) { storeTrail(t); setSession({ visited: [], skipped: [], photos: [], active: false, paused: false, challenge: false }); setScenic(false); setSkipUndo(null) }
   function plan(text = '') { setChat(false); setDraft(text ? readPrompt(text, profile.prefs) : profile.prefs); setStep(0); go('plan') }
-  function startGeneration(prefs: Prefs) { setGeneration(compose(prefs)); setDraft(prefs); setPhase(0); go('generate') }
+  function startGeneration(prefs: Prefs) {
+    if (placesLoading) { notify("Nearby places are still loading. Try again when the search finishes."); return }
+    if (placesError || livePlaces.length === 0) { notify("No live nearby places are available yet. Refresh the place search or change your location."); return }
+    const next = compose(prefs, origin)
+    if (!next.ids.length) { notify("No live places fit those limits. Try more time, a wider distance, or a higher budget."); return }
+    setGeneration(next)
+    setDraft(prefs)
+    setPhase(0)
+    go('generate')
+  }
   useEffect(() => {
     if (view !== 'generate' || !generation) return
     const interval = window.setInterval(() => setPhase(p => Math.min(p+1, phases.length-1)), 470)
     const done = window.setTimeout(() => {
       if (generation.ids.length) { setTrail(generation); go('trails'); notify('Your Curiosity Trail is ready.') }
-      else { setStep(1); go('plan'); notify('No demo stop fits those limits. Try more time or a longer distance.') }
+      else { setStep(1); go('plan'); notify('No live place fits those limits. Try more time or a wider distance.') }
       setGeneration(null)
     }, 2480)
     return () => { window.clearInterval(interval); window.clearTimeout(done) }
@@ -361,7 +374,7 @@ export default function App() {
   function openRemix(id?: number, why = remixReasons[0]) { setReplace(id ?? (view === 'live' ? current?.id : trail.ids.find(n => !session.visited.includes(n)))); setReason(why); setModal('remix') }
   function launch() { setSession(s => ({ ...s, active: true, paused: false })); go('live') }
   function finish() {
-    if (session.visited.length || session.challenge) setHistory(items => [{ trail, visited: session.visited, photos: session.photos, challenge: session.challenge, date: new Date().toISOString() }, ...items])
+    if (session.visited.length || session.challenge) setHistory(items => [{ trail, visited: session.visited, photos: [], challenge: session.challenge, date: new Date().toISOString(), placeSnapshots: session.visited.map(id => livePlaces.find(p => p.id === id)).filter((p): p is Place => Boolean(p)) }, ...items])
     setSession({ visited: [], skipped: [], photos: [], active: false, paused: false, challenge: false }); setSkipUndo(null); setSkipDialog(null); setModal(null); go('journal'); notify(session.visited.length || session.challenge ? 'Exploration recorded in your Journal.' : 'Exploration ended.')
   }
   function send(text: string) {
@@ -532,7 +545,7 @@ export default function App() {
           {!current && <div className={`${panel} p-5`}><h2 className={title}>No stops left</h2><p className="my-3 text-muted">Finish your outing to keep a record of your visited stops.</p><button className={primary} onClick={finish}>Finish and open Journal <Icon name="arrow" size={17}/></button></div>}
           {session.skipped.length > 0 && current && <button className={secondary} onClick={() => openRemix(current.id,remixReasons[3])}><Icon name="shuffle" size={17}/> Adapt the remaining route</button>}
           {skipUndo && <div className={`${panel} flex flex-wrap items-center justify-between gap-3 p-4`}><div><p className="font-semibold">{place(skipUndo.id).name} was skipped.</p><p className="text-sm text-muted">Your route, time and spend estimates have been updated.</p></div><button className={textButton} onClick={undoSkip}><Icon name="back" size={16}/> Undo skip</button></div>}
-          <div className={`${panel} p-5`}><div className="flex items-center gap-2 font-display text-lg font-extrabold text-brand"><Icon name="camera" size={20}/> Discovery challenge</div><p className="my-3 text-muted">Find an interesting architectural or natural detail. Complete the challenge to add a sample photograph to your journal.</p><button className={secondary} disabled={session.challenge || session.paused} onClick={() => { const id = current?.id ?? session.visited[0] ?? 1; setSession(s => ({ ...s,challenge:true,photos:[...new Set([...s.photos,id])] })); notify('Challenge complete. Sample photo added.') }}><Icon name="check" size={16}/>{session.challenge ? 'Challenge completed' : 'Complete challenge'}</button></div>
+          <div className={`${panel} p-5`}><div className="flex items-center gap-2 font-display text-lg font-extrabold text-brand"><Icon name="camera" size={20}/> Discovery challenge</div><p className="my-3 text-muted">Find an interesting detail at the current stop. Challenge completion is recorded in your local journal; no sample photo is generated.</p><button className={secondary} disabled={session.challenge || session.paused} onClick={() => { setSession(s => ({ ...s,challenge:true,photos:[] })); notify('Discovery challenge completed.') }}><Icon name="check" size={16}/>{session.challenge ? 'Challenge completed' : 'Complete challenge'}</button></div>
           </div>
         </div>
       </>}
