@@ -1,5 +1,4 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Manrope:wght@500;600;700;800&display=swap');
-@import url('https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Source+Sans+3:wght@400;500;600;700&display=swap');
 @import 'tailwindcss';
 
 @theme {
@@ -11,32 +10,6 @@
   --color-line: #e0e7ef;
   --color-brand: #174ea6;
   --color-wash: #e8f0fe;
-  --font-field: 'Source Sans 3', sans-serif;
-  --font-editorial: 'Fraunces', Georgia, serif;
-  --color-field-paper: #F6F1E7;
-  --color-field-surface: #FFFDF8;
-  --color-field-ink: #1F2A24;
-  --color-field-muted: #56605A;
-  --color-field-action: #A8432A;
-  --color-field-route: #2F5D46;
-  --color-field-gold: #D99A2B;
-  --color-field-line: #DDD3C0;
-  --color-field-border: #857C6B;
-  --color-field-error: #9B1C31;
-  --color-map-land: #EFE8D8;
-  --color-map-park: #CBD8B5;
-  --color-map-water: #B7CFD0;
-  --color-map-road: #FFFDF8;
-}
-
-@keyframes field-enter {
-  from { opacity: .55; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-@keyframes field-route {
-  from { stroke-dashoffset: 1; }
-  to { stroke-dashoffset: 0; }
 }
 
 @keyframes route-draw {

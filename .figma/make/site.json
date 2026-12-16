@@ -1,1 +1,10 @@
-{}
+{
+  "description": "Discover personalized city adventures with tailored routes, local recommendations, and flexible planning for solo explorers and groups.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
