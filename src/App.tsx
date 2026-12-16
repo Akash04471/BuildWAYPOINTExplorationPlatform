@@ -128,6 +128,7 @@ export default function App() {
   const [phase, setPhase] = useState(0)
   const [generation, setGeneration] = useState<Trail | null>(null)
   const [query, setQuery] = useState('')
+  const [placeSearch, setPlaceSearch] = useState('')
   const [cat, setCat] = useState('')
   const [mood, setMood] = useState('')
   const [sort, setSort] = useState('Curated')
@@ -256,8 +257,9 @@ export default function App() {
     return <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{items.map((item,i) => { const prefs = item.prefs || profile.prefs; const info = routeStats(item.ids,prefs); return <button onClick={() => { setTrail({ name: item.name, ids: item.ids, prefs }); go('trails') }} key={`${item.name}-${i}`} className={`${panel} flex min-h-[108px] items-center gap-3 p-3 text-left hover:border-[#86a8d7]`}><Photo id={item.ids[0]} className="size-[76px] shrink-0 rounded-xl"/><div className="min-w-0 flex-1"><h3 className="font-display text-base font-extrabold">{item.name}</h3><p className="mt-1 text-sm text-muted">{item.label || `${item.ids.length} stops · ${time(info.duration)} · ${money(info.cost)}`}</p></div><span className="text-brand"><Icon name="chevron" size={17}/></span></button> })}</div>
   }
 
-  const listed = places.filter(p => !cat || matchesCategory(p,cat)).sort((a,b) => sort === 'Closest' ? a.km-b.km : sort === 'Highest rated' ? +b.rating-+a.rating : sort === 'Lowest cost' ? a.cost-b.cost : 0)
-  const shown = all || cat ? listed : listed.slice(0,3)
+  const searchTerm = placeSearch.trim().toLocaleLowerCase()
+  const listed = places.filter(p => (!cat || matchesCategory(p,cat)) && (!searchTerm || [p.name,p.category,p.area,p.desc].join(' ').toLocaleLowerCase().includes(searchTerm))).sort((a,b) => sort === 'Closest' ? a.km-b.km : sort === 'Highest rated' ? +b.rating-+a.rating : sort === 'Lowest cost' ? a.cost-b.cost : 0)
+  const shown = all || cat || searchTerm ? listed : listed.slice(0,3)
   const navActive = view === 'live' || view === 'generate' ? 'trails' : view === 'plan' ? 'discover' : view
   const profileInitials = profile.name.trim().split(/\s+/).slice(0,2).map(n => n[0]).join('').toUpperCase() || 'WP'
   const shareLink = `${location.origin}${location.pathname}?${new URLSearchParams({ trail: trail.name, stops: trail.ids.join(',') })}`
@@ -294,7 +296,14 @@ export default function App() {
         </section>
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,2.1fr)_minmax(0,1fr)]">
           <Section label="Nearby destinations" detail={cat ? `Showing ${cat.toLowerCase()} in Bengaluru · sample places` : 'Good places are closer than you think.'} action={<button className={textButton} onClick={() => { if (cat) { setCat(''); setMood(''); setAll(true) } else setAll(!all) }}>{all && !cat ? 'Show less' : 'View all'} <Icon name="arrow" size={16}/></button>}>
-            {(all || cat) && <div className="mb-3 flex flex-wrap items-center gap-2">{cat && <button className={secondary} onClick={() => { setCat(''); setMood('') }}>Clear filter <Icon name="x" size={15}/></button>}<select className={`${input} w-auto`} aria-label="Sort destinations" value={sort} onChange={e => setSort(e.target.value)}>{['Curated','Closest','Highest rated','Lowest cost'].map(s => <option key={s}>{s}</option>)}</select></div>}
+            <div className="mb-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+              <label className="relative block"><span className="sr-only">Search nearby destinations</span><span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-muted"><Icon name="discover" size={17}/></span><input className={`${input} pl-10`} type="search" value={placeSearch} onChange={e => setPlaceSearch(e.target.value)} placeholder="Search places, interests or neighbourhoods…" /></label>
+              <div className="flex flex-wrap items-center gap-2">
+                {(cat || placeSearch) && <button className={secondary} onClick={() => { setCat(''); setMood(''); setPlaceSearch('') }}>Clear filters <Icon name="x" size={15}/></button>}
+                {(all || cat || placeSearch.trim()) && <select className={`${input} w-auto flex-1 sm:flex-none`} aria-label="Sort destinations" value={sort} onChange={e => setSort(e.target.value)}>{['Curated','Closest','Highest rated','Lowest cost'].map(s => <option key={s}>{s}</option>)}</select>}
+              </div>
+            </div>
+            {(cat || placeSearch.trim()) && <p className="mb-3 text-sm text-muted" aria-live="polite">{listed.length} matching {listed.length === 1 ? 'place' : 'places'} in the Bengaluru demo collection.</p>}
             {shown.length ? cards(shown) : <div className={`${panel} p-5 text-muted`}>No places match this filter in the demo collection.</div>}
           </Section>
           <div className="lg:pt-[74px]">{mapCard(shown.map(p => p.id), false, false, true)}</div>
