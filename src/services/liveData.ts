@@ -28,9 +28,9 @@ export type RoadRoute = {
   provider: string;
 };
 
-const OVERPASS_ENDPOINT = "https://overpass-api.de/api/interpreter";
-const WEATHER_ENDPOINT = "https://api.open-meteo.com/v1/forecast";
-const ROUTING_BASE = "https://routing.openstreetmap.de";
+const OVERPASS_ENDPOINT = import.meta.env.VITE_OVERPASS_API_URL || "https://overpass-api.de/api/interpreter";
+const WEATHER_ENDPOINT = import.meta.env.VITE_WEATHER_API_URL || "https://api.open-meteo.com/v1/forecast";
+const ROUTING_BASE = import.meta.env.VITE_OSRM_BASE_URL || "https://routing.openstreetmap.de";
 const PLACE_CACHE_TTL = 30 * 60 * 1000;
 const WEATHER_CACHE_TTL = 10 * 60 * 1000;
 const ROUTE_CACHE_TTL = 30 * 60 * 1000;
@@ -94,7 +94,7 @@ function categoryFor(tags: Record<string, string>): string {
 function parseListedFee(tags: Record<string, string>): number | null {
   if (tags.fee === "no") return 0;
   const text = tags.charge || tags.price || "";
-  const match = text.match(/(?:₹|INR\\s*)?(\\d+(?:\\.\\d+)?)/i);
+  const match = text.match(/(?:₹|INR\s*)?(\d+(?:\.\d+)?)/i);
   return match ? Number(match[1]) : null;
 }
 
@@ -117,8 +117,10 @@ function toPlace(element: any, origin: GeoPoint): Place | null {
   const category = categoryFor(tags);
   const area = tags["addr:suburb"] || tags["addr:neighbourhood"] || tags["addr:district"] || tags["addr:city"] || "Nearby";
   const kind = tags.tourism || tags.amenity || tags.leisure || tags.historic || tags.shop || "place";
-  const id = Number(element.id);
-  if (!Number.isSafeInteger(id)) return null;
+  const originalId = Number(element.id);
+  if (!Number.isSafeInteger(originalId)) return null;
+  const typeOffset = element.type === "way" ? 1_000_000_000_000 : element.type === "relation" ? 2_000_000_000_000 : 0;
+  const id = originalId + typeOffset;
 
   const distance = haversineKm(origin, { lat, lon, label: name });
   const duration = category === "Nature" ? 45 : category === "Art & Culture" ? 40 : category === "Food" ? 30 : 35;
@@ -146,7 +148,7 @@ function toPlace(element: any, origin: GeoPoint): Place | null {
     website: tags.website || tags["contact:website"],
     phone: tags.phone || tags["contact:phone"],
     imageUrl: imageFromTags(tags),
-    sourceUrl: `https://www.openstreetmap.org/${element.type}/${id}`,
+    sourceUrl: `https://www.openstreetmap.org/${element.type}/${originalId}`,
   };
 }
 
@@ -170,7 +172,7 @@ export async function fetchNearbyPlaces(origin: GeoPoint, options: { forceRefres
   if (options.signal?.aborted) throw new DOMException("Place request cancelled", "AbortError");
   lastPlacesRequestAt = Date.now();
 
-  const radius = 3000;
+  const radius = 2500;
   const { lat, lon } = origin;
   const query = `[out:json][timeout:25];(
     nwr(around:${radius},${lat},${lon})["name"]["tourism"~"^(attraction|museum|gallery|artwork|viewpoint|zoo|aquarium|theme_park)$"];
