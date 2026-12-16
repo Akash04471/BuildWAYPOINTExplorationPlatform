@@ -92,9 +92,14 @@ function categoryFor(tags: Record<string, string>): string {
 }
 
 function parseListedFee(tags: Record<string, string>): number | null {
+  // Treat only an explicit INR amount as a usable fee. A bare number or a
+  // foreign-currency amount must not silently become an INR budget value.
   if (tags.fee === "no") return 0;
   const text = tags.charge || tags.price || "";
-  const match = text.match(/(?:₹|INR\s*)?(\d+(?:\.\d+)?)/i);
+  const hasINR = /₹|\bINR\b|\bRs\.?/i.test(text) || tags.currency?.toUpperCase() === "INR";
+  if (!hasINR) return null;
+  const match = text.match(/(?:₹|\bINR\s*|\bRs\.?\s*)(\d+(?:\.\d+)?)(?:\s*(?:INR|Rs\.?))?/i)
+    || (tags.currency?.toUpperCase() === "INR" ? text.match(/(\d+(?:\.\d+)?)/) : null);
   return match ? Number(match[1]) : null;
 }
 
